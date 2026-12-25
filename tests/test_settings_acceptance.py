@@ -15,12 +15,17 @@ GAP = "private-prefixes (zones-not-declared)"
 AUDIT_TRACE = """
 import json, sys
 trace = {"net": [], "programs": [], "imports": []}
+popen = []
 def audit(event, args):
     if event.startswith("socket."):
         trace["net"].append(event)
         raise OSError("Network access is disabled")
     if event in ("subprocess.Popen", "os.system", "os.startfile", "os.exec", "os.posix_spawn"):
+        # On Linux, Popen of Python 3.14 may start the program with posix_spawn: one program, two events.
+        if event == "os.posix_spawn" and popen and list(args[1]) == popen.pop():
+            return
         command = args[1] if event == "subprocess.Popen" else args[0]
+        popen[:] = [list(command)] if event == "subprocess.Popen" else []
         trace["programs"].append(command if isinstance(command, str) else " ".join(map(str, command)))
 class Recorder:
     @staticmethod
@@ -169,6 +174,18 @@ def test_no_network_and_no_third_party_package(bare):
         assert trace["net"] == []
         tops = {name.split(".")[0] for name in trace["imports"]}
         assert tops - sys.stdlib_module_names == {"mnemogate"}
+
+
+def test_the_recorder_counts_a_popen_that_uses_posix_spawn_once(bare):
+    bare.package.joinpath("__main__.py").write_text(
+        "import sys\n"
+        "sys.audit('subprocess.Popen', '/bin/a', ['/bin/a', 'x'], None, None)\n"
+        "sys.audit('os.posix_spawn', '/bin/a', ['/bin/a', 'x'], {})\n"
+        "sys.audit('os.posix_spawn', '/bin/a', ['/bin/a', 'x'], {})\n"
+        "sys.audit('os.posix_spawn', '/bin/b', ['/bin/b'], {})\n", encoding="utf-8")
+    r = bare.cli()
+    assert r.returncode == 0, r.stderr
+    assert bare.trace["programs"] == ["/bin/a x", "/bin/a", "/bin/b"]
 
 
 def test_the_recorder_sees_network_programs_and_imports(bare):
