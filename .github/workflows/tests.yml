@@ -1,0 +1,97 @@
+name: Tests
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ['3.12', '3.14']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install test dependencies
+        run: python -m pip install pytest==9.2.0
+      - name: Run the suite
+        run: python -m pytest -m ""
+
+  package:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Build, install and check the wheel
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP"
+          if [[ "$OSTYPE" == msys* ]]; then
+            base="$(cygpath -u "$base")"
+          fi
+          work="$(mktemp -d "$base/package.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir "$work/home" "$work/run" "$work/spool"
+          export HOME="$work/home" USERPROFILE="$work/home"
+          export TMPDIR="$work/spool" TMP="$work/spool" TEMP="$work/spool"
+          export CLAUDE_CONFIG_DIR="$HOME/.claude"
+          export PIP_CONFIG_FILE="$(python -c 'import os; print(os.devnull)')"
+          export PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1
+          unset PYTHONPATH PYTHONHOME MNEMOGATE_SETTINGS MNEMOGATE_MEMORY_DIR
+          python -m pip wheel . --no-deps --wheel-dir "$work/dist"
+          python -m venv "$work/venv"
+          scripts="$work/venv/bin"
+          if [[ -d "$work/venv/Scripts" ]]; then
+            scripts="$work/venv/Scripts"
+            printf '@echo 2.1.295\r\n' > "$scripts/claude.cmd"
+          else
+            printf '#!/bin/sh\nprintf "2.1.295\\n"\n' > "$scripts/claude"
+            chmod +x "$scripts/claude"
+          fi
+          export PATH="$scripts:$PATH"
+          wheels=("$work"/dist/*.whl)
+          [[ ${#wheels[@]} -eq 1 && -f "${wheels[0]}" ]]
+          cd "$work/run"
+          python -m pip install --no-deps "${wheels[0]}"
+          mnemogate install-hooks --client claude-code
+          mnemogate doctor --client claude-code
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          path = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json"
+          data = json.loads(path.read_bytes())
+          data["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"] = str(
+              path.parent / "missing-python"
+          )
+          path.write_text(json.dumps(data), encoding="utf-8")
+          PY
+          status=0
+          mnemogate doctor --client claude-code || status=$?
+          if [[ "$status" -ne 1 ]]; then
+            echo "Expected doctor to exit 1 after breaking the handler, got $status" >&2
+            exit 1
+          fi

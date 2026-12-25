@@ -1,0 +1,30 @@
+[build-system]
+requires = ["flit_core==4.2.0"]
+build-backend = "flit_core.buildapi"
+
+[project]
+name = "mnemogate"
+version = "0.1.0"
+description = "Screen memory notes before admission and keep a hash-chained record of decisions."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "Sasha Mamaev", email = "161672526+master5d@users.noreply.github.com"}]
+
+[project.urls]
+Source = "https://github.com/master5d/mnemogate"
+Issues = "https://github.com/master5d/mnemogate/issues"
+
+[project.scripts]
+mnemogate = "mnemogate.cli:main"
+
+[tool.flit.sdist]
+include = ["README.md", "SPEC.md", "demo.py", "FORMAT.md", "SECURITY.md", "CONTRIBUTING.md", "tests/", ".gitattributes", ".github/workflows/tests.yml"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+# The default run leaves the integration tests out. `pytest -m ""` runs everything.
+addopts = "--strict-markers -m 'not integration'"
+markers = ["integration: tests that start the installed program many times"]
