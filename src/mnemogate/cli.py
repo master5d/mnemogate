@@ -130,6 +130,8 @@ def _full_set() -> bool:
 
 def _reports_part(part) -> bool:
     """Report a check that did not run only if its part belongs to this installation."""
+    if part == "passkey" and session_ok._PORTABLE_DISABLED:
+        return False
     return _full_set() or quarantine.optional_installed(part)
 
 

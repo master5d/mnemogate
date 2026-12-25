@@ -1,6 +1,9 @@
 from datetime import date
 import os
+from pathlib import Path
 from unittest import mock
+
+import pytest
 
 from mnemogate import detectors, index, ledger, quarantine
 
@@ -20,7 +23,9 @@ class AutoAdmit(MemoryCase):
         self.assertTrue(r["auto"]["admitted"], r)
         self.assertTrue(self.exists("feedback_auto.md"))
         self.assertFalse(self.exists(os.path.join("_pending", "feedback_auto.md")))
+        # Without a template the root keeps one index: doctor and the clients read no other file.
         self.assertIn("feedback_auto.md", self.read("MEMORY.md"))
+        self.assertFalse(self.exists(index.INTAKE_INDEX))
         self.assertEqual(ledger.authority(self.last_admit()), "auto")
         body = self.read("feedback_auto.md")
         self.assertIn("status: claimed", body)
@@ -36,6 +41,20 @@ class AutoAdmit(MemoryCase):
     def test_owner_record_is_admitted_too(self):
         r = self.intake("feedback_own", record("feedback_own", origin="owner"))
         self.assertTrue(r["auto"]["admitted"])
+
+    def test_index_review_grandfathers_a_legacy_hot_line_from_recorded_bytes(self):
+        old = "feedback_original_hot.md"
+        self.w(old, record("feedback_original_hot", origin="agent:tester"))
+        ledger.seal(old, "admit", "Legacy automatic admission", "tester", root=self.root,
+                    ledger_path=self.led, extra={"authority": "auto"})
+        prior = self.read("MEMORY.md") + f"- [legacy]({old})\n"
+        self.w("MEMORY.md", prior)
+        ledger.seal("MEMORY.md", "update", "Legacy hot index", "tester", root=self.root, ledger_path=self.led)
+
+        newer = prior + "- A separate edit.\n"
+        self.w("MEMORY.md", newer)
+        self.assertFalse(quarantine.review_index(self.root, self.led, change={"original": prior})["removed"])
+        self.assertEqual(self.read("MEMORY.md"), newer)
 
     def test_blocking_flags_stay_in_quarantine(self):
         for i, flag_body in enumerate(("patient Blueberry arrived, diagnosis Z99.9, date of birth 02/03/2000.",
@@ -224,6 +243,82 @@ class ReviewLater(MemoryCase):
                 self.assertIn(f"({name}.md)", part)
 
 
+class SingleIndex(MemoryCase):
+    """A root without a template: MEMORY.md is the only index, so it has no hot tier to protect."""
+
+    def test_a_client_that_writes_the_index_line_first_still_gets_its_note_admitted(self):
+        self.w("MEMORY.md", self.read("MEMORY.md") + "- [Card](feedback_card.md) - open it first\n")
+        quarantine.review_index(self.root, self.led)
+        p = self.w("feedback_card.md", record("feedback_card", origin="agent:tester"))
+        r = quarantine.intake(p, root=self.root, ledger_path=self.led)
+        self.assertTrue(r["auto"]["admitted"], r)
+        self.assertEqual(self.read("MEMORY.md").count("(feedback_card.md)"), 1)
+
+    def test_a_hot_field_has_no_effect(self):
+        text = index.set_fields(record("feedback_card", origin="agent:tester"), {"index": "hot"})
+        p = self.w("feedback_card.md", text)
+        r = quarantine.intake(p, root=self.root, ledger_path=self.led)
+        self.assertTrue(r["auto"]["admitted"], r)
+
+    def test_an_edit_of_a_note_with_a_hot_field_is_sealed(self):
+        p = self.w("feedback_card.md", record("feedback_card", origin="agent:tester"))
+        self.assertTrue(quarantine.intake(p, root=self.root, ledger_path=self.led)["auto"]["admitted"])
+        self.w("feedback_card.md", index.set_fields(self.read("feedback_card.md"), {"index": "hot"}))
+        r = quarantine.seal_edit("feedback_card.md", "Edit", root=self.root, ledger_path=self.led)
+        self.assertTrue(r["sealed"], r)
+
+    def test_a_topic_file_of_the_user_does_not_split_the_index(self):
+        self.w("MEMORY-more.md", "# More\n")
+        ledger.seal("MEMORY-more.md", "seal", "By hand", "tester", root=self.root, ledger_path=self.led)
+        self.w(index.INTAKE_INDEX, "# Memory intake\n")
+        ledger.seal(index.INTAKE_INDEX, "update", "An older version", "tester", root=self.root, ledger_path=self.led)
+        self.w("MEMORY.md", self.read("MEMORY.md") + "- [Card](feedback_card.md) - open it first\n")
+        quarantine.review_index(self.root, self.led)
+        p = self.w("feedback_card.md", record("feedback_card", origin="agent:tester"))
+        r = quarantine.intake(p, root=self.root, ledger_path=self.led)
+        self.assertTrue(r["auto"]["admitted"], r)
+
+
+class LostTemplate(MemoryCase):
+    """The gate rendered topic indexes here, then the template file disappeared."""
+
+    def setUp(self):
+        super().setUp()
+        root = Path(self.root)
+        self.w("MEMORY-cards.md", "# Cards\n\n## Card room\n")
+        index.migrate(root=root, ledger_path=self.led)
+        placed = {"index": "topic:cards", "section": "## Card room"}
+        p = self.w("feedback_old.md", index.set_fields(record("feedback_old", origin="agent:tester"), placed))
+        r = quarantine.intake(p, root=root, ledger_path=self.led)
+        self.assertTrue(r["auto"]["admitted"], r)
+        (root / index.TEMPLATE_NAME).unlink()
+
+    def test_nothing_is_admitted_until_the_template_is_back(self):
+        asked = []
+        before = self.read("MEMORY.md")
+        for name, fields in (("feedback_hot", {"index": "hot"}), ("feedback_plain", {})):
+            text = index.set_fields(record(name, origin="agent:tester"), fields) if fields else record(name, origin="agent:tester")
+            r = quarantine.intake(self.w(f"{name}.md", text), root=self.root, ledger_path=self.led)
+            self.assertFalse(r["auto"]["admitted"], r)
+            self.assertIn(index.TEMPLATE_NAME, r["auto"]["reason"])
+            r = quarantine.admit(name, root=self.root, ledger_path=self.led,
+                                 confirm=lambda summary: asked.append(summary) or approved(summary))
+            self.assertFalse(r["admitted"], r)
+        self.assertEqual(asked, [])
+        self.assertEqual(self.read("MEMORY.md"), before)
+
+    def test_a_move_into_the_hot_index_still_needs_the_owner(self):
+        note = "feedback_old.md"
+        self.w(note, index.set_fields(self.read(note), {"index": "hot"}))
+        r = quarantine.seal_edit(note, "Move", root=self.root, ledger_path=self.led)
+        self.assertFalse(r["sealed"], r)
+        self.assertEqual(r["blocking"], ["hot-placement"])
+        before = self.read("MEMORY.md")
+        self.w("MEMORY.md", before + f"- [old]({note})\n")
+        self.assertEqual(quarantine.review_index(self.root, self.led)["flags"], ["hot-placement"])
+        self.assertEqual(self.read("MEMORY.md"), before)
+
+
 class PlacementRefusal(AutoAdmit):
     """Admission validates placement against the index template."""
 
@@ -233,6 +328,14 @@ class PlacementRefusal(AutoAdmit):
 
     def placed(self, name, origin="agent:tester", **fields):
         return index.set_fields(record(name, origin=origin), fields)
+
+    def test_clean_agent_record_is_admitted_by_the_hook(self):
+        r = self.intake("feedback_auto", record("feedback_auto", origin="agent:tester"))
+        self.assertTrue(r["auto"]["admitted"], r)
+        self.assertNotIn("feedback_auto.md", self.read("MEMORY.md"))
+        self.assertIn("feedback_auto.md", self.read(index.INTAKE_INDEX))
+        self.assertEqual(index.get_fields(self.read("feedback_auto.md"))["index"], "topic:auto")
+        self.assertEqual(ledger.authority(self.last_admit()), "auto")
 
     def test_auto_admit_refuses_unknown_index(self):
         r = self.intake("feedback_bad_idx", self.placed("feedback_bad_idx", index="main", section=index.DEFAULT_SECTION["user"]))
@@ -265,6 +368,76 @@ class PlacementRefusal(AutoAdmit):
         r = self.intake("feedback_plain", record("feedback_plain", origin="agent:tester"))
         self.assertTrue(r["auto"]["admitted"], r)
         self.assertTrue(self.exists("feedback_plain.md"))
+
+    def test_automatic_writer_cannot_select_hot_and_owner_can_authorize_admission(self):
+        name = "feedback_hot_request"
+        r = self.intake(name, self.placed(name, origin="owner", index="hot", section=index.DEFAULT_SECTION["feedback"]))
+        self.assertFalse(r["auto"]["admitted"], r)
+        self.assertTrue(self.exists(os.path.join("_pending", f"{name}.md")))
+        self.assertNotIn(f"({name}.md)", self.read("MEMORY.md"))
+        self.assertFalse(quarantine.admit(name, root=self.root, ledger_path=self.led)["admitted"])
+
+        r = quarantine.admit(name, root=self.root, ledger_path=self.led,
+                             confirm=lambda summary: {**approved(summary), "authority": "owner-session"})
+        self.assertTrue(r["admitted"], r)
+        self.assertIn(f"({name}.md)", self.read("MEMORY.md"))
+        self.assertEqual(ledger.authority(self.last_admit()), "owner-session")
+
+    def test_owner_review_and_explicit_seal_allow_hot_promotion(self):
+        name = "feedback_topic_to_hot"
+        self.assertTrue(self.intake(name, record(name, origin="agent:tester"))["auto"]["admitted"])
+        ledger.mark("review", "Owner reviewed the intake", "owner", ledger_path=self.led,
+                    extra={"authority": "owner-session"})
+        root = Path(self.root)
+        template = index.load_template(root=root)
+        index.write_all(root, template, self.led, strict=True)
+        self.assertIn(f"({name}.md)", self.read(index.INTAKE_INDEX))
+
+        note = f"{name}.md"
+        self.w(note, index.set_fields(self.read(note), {"index": "hot", "section": index.DEFAULT_SECTION["feedback"]}))
+        before = self.read("MEMORY.md")
+        self.w("MEMORY.md", before + f"- [unverified]({note})\n")
+        with pytest.raises(index.IndexOrphans, match="owner approval"):
+            index.write_all(root, template, self.led, strict=True)
+        self.assertFalse(quarantine.seal_edit("MEMORY.md", "Hand edit", root=root, ledger_path=self.led)["sealed"])
+        result = quarantine.review_index(root, self.led)
+        self.assertEqual(result["flags"], ["hot-placement"])
+        self.assertEqual(self.read("MEMORY.md"), before)
+        self.assertNotIn(f"({name}.md)", self.read("MEMORY.md"))
+        self.assertFalse(quarantine.seal_edit(note, "Propose authorized move", root=root, ledger_path=self.led)["sealed"])
+        r = quarantine.seal_edit(note, "Confirm reviewed placement", root=root, ledger_path=self.led,
+                                 confirm=lambda summary: {**approved(summary), "authority": "owner-session"})
+        self.assertTrue(r["sealed"], r)
+        self.assertEqual(r["authority"], "owner-session")
+        index.write_all(root, template, self.led, strict=True)
+        self.assertIn(f"({name}.md)", self.read("MEMORY.md"))
+        self.assertNotIn(f"({name}.md)", self.read(index.INTAKE_INDEX))
+
+    def test_new_auto_admission_preserves_old_hot_auto_record(self):
+        old = "feedback_historical_hot"
+        self.w(f"{old}.md", self.placed(old, index="hot", section=index.DEFAULT_SECTION["feedback"]))
+        ledger.seal(f"{old}.md", "admit", "Historical automatic admission", "tester", root=self.root,
+                    ledger_path=self.led, extra={"authority": "auto"})
+        root = Path(self.root)
+        index.write_all(root, index.load_template(root=root), self.led, strict=True)
+        before = self.read("MEMORY.md")
+        self.assertIn(f"({old}.md)", before)
+
+        r = self.intake("feedback_after_change", record("feedback_after_change", origin="agent:tester"))
+        self.assertTrue(r["auto"]["admitted"], r)
+        self.assertEqual(self.read("MEMORY.md"), before)
+        self.assertIn("(feedback_after_change.md)", self.read(index.INTAKE_INDEX))
+
+    def test_auto_admission_respects_an_explicit_thematic_index(self):
+        root = Path(self.root)
+        section = "## Card room"
+        self.w("MEMORY-cards.md", f"# Cards\n\n{section}\n")
+        index.migrate(root=root, ledger_path=self.led)
+        name = "feedback_thematic"
+        r = self.intake(name, self.placed(name, index="topic:cards", section=section))
+        self.assertTrue(r["auto"]["admitted"], r)
+        self.assertIn(f"({name}.md)", self.read("MEMORY-cards.md"))
+        self.assertNotIn(f"({name}.md)", self.read("MEMORY.md"))
 
     def test_refused_placement_leaves_no_admit_link(self):
         before = len([e for e in ledger._read(self.led) if e.get("op") == "admit"])

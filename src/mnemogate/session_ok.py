@@ -31,7 +31,28 @@ from pathlib import Path
 from . import settings
 from .lexicon_ru import APPROVAL
 
-_SETTINGS = settings.load()
+def _portable_approvals_disabled() -> bool:
+    # A seed has no enrolled owner session channel. Bind this decision to the
+    # installed module, before consulting user settings or any approval store.
+    # The parent folder decides too: a checkout in a folder named app is not a seed.
+    folder, app = Path(__file__).absolute().parents[1:3]
+    if (app.name, folder.name) != ("app", "secops"):
+        return False
+    manifest = app / "manifest.json"
+    if not (manifest.exists() or (app.parent / "profile").exists()
+            or (app / "core/harness/mobius").is_dir() or (app.parent / "bin").is_dir()):
+        return False
+    try:
+        from .lab_zones import uses_lab_session_channel
+        return not uses_lab_session_channel(app)
+    except ImportError:
+        # A detached or incomplete installed package cannot enroll itself.
+        return True
+
+
+_PORTABLE_DISABLED = _portable_approvals_disabled()
+_SETTINGS = (settings.Settings(error="Owner session approvals are not enrolled in this portable profile.")
+             if _PORTABLE_DISABLED else settings.load())
 STORE = _SETTINGS.store  # None means settings failed to load or omitted the store.
 REQUESTS = "requests.jsonl"
 APPROVALS = "approvals.jsonl"
@@ -131,6 +152,8 @@ def _session() -> str:
 
 
 def _store(store) -> Path:
+    if _PORTABLE_DISABLED:
+        raise settings.SettingsError(_SETTINGS.error)
     if store:
         return Path(store)
     if STORE is None:  # Fail closed so the hook and reader cannot pick different stores.

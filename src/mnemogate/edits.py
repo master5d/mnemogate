@@ -57,13 +57,15 @@ def _candidates(current: str, change: dict):
     yield text.replace(new, old)
 
 
-def recorded_text(root: Path, rel: str, want: str, current: str, change=None) -> tuple:
+def recorded_text(root: Path, rel: str, want: str, current: str, change=None, *, local_only=False) -> tuple:
     """Return the bytes with the recorded hash and where they came from, or (None, "")."""
     for text in _candidates(current, change or {}):
         for data in (text.encode("utf-8", "surrogatepass"),
                      _pp.preserve_format(text, current).encode("utf-8", "surrogatepass")):
             if hashlib.sha256(data).hexdigest() == want:
                 return data, "the edit itself"
+    if local_only:
+        return None, ""
     deadline = time.monotonic() + SEARCH_SECONDS
     for search in (lambda: _revert._from_git(root, rel, want, deadline=deadline),
                    lambda: _revert._from_history(_revert.default_file_history(), want, deadline=deadline)):

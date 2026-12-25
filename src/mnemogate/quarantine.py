@@ -13,7 +13,6 @@ import time
 from collections import Counter
 from pathlib import Path
 from types import ModuleType
-from urllib.parse import unquote
 
 from . import names
 from . import detectors as _d
@@ -53,10 +52,6 @@ _ADMISSION_ROLLBACK = "Admission rolled back:"
 DESC_MAX = _pp.DESC_MAX
 _NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
 _SUFFIX_RE = re.compile(r"^(.*)__\d+$")
-_INDEX_POINTER = re.compile(
-    r"\[\[([^\]\n]+)\]\]|\[[^\]]*\]\(\s*(<[^>]+>|[^)\s]+)"
-    r"""(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)"""
-)
 _LINE_ENDING = re.compile(r"\r\n|\r|\n")
 _INDEX_ARCHIVE = Path(_ledger.INDEX_LINE_ARCHIVE)
 _UNCONDITIONAL = object()
@@ -330,6 +325,12 @@ def intake(path, root=None, ledger_path=None, hook_agent=None, semantic=None, ch
         # a blocking flag: seal asks the owner about it. A flag of the recorded text does not hold a typo fix.
         rv = review_edit(p, text, sealed)
         _announce_unchecked(rv["unchecked"])
+        gap = rv["unchecked"].get("private-prefixes", "")
+        if gap.startswith("portable-"):
+            data, where = edits.recorded_text(root, rel, sealed, original, change, local_only=True)
+            edits.hold(root, rel, original.encode("utf-8"), rv["text"], data)
+            return {"action": "held", "flags": rv["flags"], "blocking": [gap], "new": [gap],
+                    "dest": str(p), "rel": rel, "restored": where, "unchecked": rv["unchecked"]}
         if rv["blocking"]:
             data, where = edits.recorded_text(root, rel, sealed, original, change)
             new = edits.new_flags(p, rv["blocking"], data)
@@ -456,13 +457,13 @@ def auto_admit(name: str, root=None, ledger_path=None) -> dict:
             "authority": r.get("authority", "")}
 
 
-def _insert_index_line(root: Path, type_: str, line: str, ledger_path=None) -> bool:
+def _insert_index_line(root: Path, type_: str, line: str, ledger_path=None, *, index_name: str) -> bool:
     """Insert an index pointer and return whether it was added.
 
     Deduplicate by link target. Keep an existing pointer because it can carry more context
     than a generated description.
     """
-    idx = root / "MEMORY.md"
+    idx = root / index_name
     try:
         original = idx.read_bytes().decode("utf-8")
     except FileNotFoundError:
@@ -470,7 +471,7 @@ def _insert_index_line(root: Path, type_: str, line: str, ledger_path=None) -> b
     text = io.StringIO(original, newline=None).read()
     target = re.search(r"\]\(([^)\s]+\.md)\)", line, re.IGNORECASE)
     if target and f"]({target.group(1)})" in text:
-        _ledger.seal("MEMORY.md", "update", f"Index: pointer already exists. Skipped duplicate ({target.group(1)})",
+        _ledger.seal(index_name, "update", f"Index: pointer already exists. Skipped duplicate ({target.group(1)})",
                      names.NAME, root=root, ledger_path=ledger_path)
         return False
     header = SECTION_BY_TYPE.get(type_, SECTION_BY_TYPE["reference"])
@@ -483,7 +484,7 @@ def _insert_index_line(root: Path, type_: str, line: str, ledger_path=None) -> b
         at += 1
     lines.insert(at, line)
     _write(idx, _pp.preserve_format(head + header + "\n".join(lines), original))
-    _ledger.seal("MEMORY.md", "update", f"Index: {line[:60]}", names.NAME,
+    _ledger.seal(index_name, "update", f"Index: {line[:60]}", names.NAME,
                  root=root, ledger_path=ledger_path)
     return True
 
@@ -601,7 +602,7 @@ def admit(name: str, root=None, ledger_path=None, witness="", owner_word: bool =
         # Only the owner can replace an admitted note. Validate the untrusted target name so it
         # cannot refer to a file outside the memory root.
         return {"admitted": False, "reason": "Invalid supersedes", "index_line": ""}
-    ok, reason = _admissible(pp, owner_word=False if auto else owner_word)
+    ok, reason = _admissible(pp, owner_word=False if auto else owner_word, path=dest, text=text)
     if not ok:
         return {"admitted": False, "reason": reason, "index_line": ""}
     if auto:
@@ -627,14 +628,24 @@ def admit(name: str, root=None, ledger_path=None, witness="", owner_word: bool =
     except ValueError:
         return {"admitted": False, "reason": "Tabs in frontmatter", "index_line": ""}
     template = _index.load_template(root=root)
+    fields = _index.get_fields(text)
+    if template is None and _index.template_lost(root, _ledger._read(ledger_path)):
+        return {"admitted": False, "reason": f"The index template {_index.TEMPLATE_NAME} is missing, but this memory has "
+                "topic indexes. Restore the file, or run `index migrate`.", "index_line": ""}
+    # Without a template MEMORY.md is the only index: it has no hot tier to protect.
+    wants_hot = template is not None and fields["index"] == "hot"
     if template is not None:
         # An unknown section would break rendering for all notes. Leave this note in quarantine and
         # report the bad location before asking the owner. With no explicit location, place() picks one.
-        fields = _index.get_fields(text)
         problem = _index.placement_problem(template, fields["index"], fields["section"])
         if problem:
             return {"admitted": False, "reason": f"index/section: {problem}", "index_line": ""}
+    if auto and (wants_hot or template is not None and os.path.normcase(dest.name) in _index._listed_hot(root)):
+        return {"admitted": False, "reason": "Hot placement requires owner approval. Use manual admit.",
+                "index_line": ""}
     reasons = [] if auto else needs_owner(pp, witness=witness, owner_word=owner_word, authority=authority)
+    if wants_hot:
+        reasons.append("Place note in the hot index")
     if retired and not auto:
         # Restoring a retired note always requires owner approval.
         reasons.append(f"Restore retired note {name} (retire)")
@@ -653,6 +664,8 @@ def admit(name: str, root=None, ledger_path=None, witness="", owner_word: bool =
                     "reason": f"Owner confirmation: {c.get('reason') or 'none'}"}
         extra = {"authority": c.get("authority") or "owner-confirmed", "confirm_msg": c.get("confirm_msg"),
                  "confirm_req": c.get("confirm_req")}
+        if wants_hot and extra["authority"] not in _ledger.OWNER_WORD:
+            return {"admitted": False, "index_line": "", "reason": "Hot placement requires owner approval"}
     if auto:
         pp.witness, pp.status = "", "claimed"
     elif witness:
@@ -679,13 +692,14 @@ def admit(name: str, root=None, ledger_path=None, witness="", owner_word: bool =
         body = body.rstrip("\n") + (
             f"\n\nSkipped supersedes: replacing note {pp.supersedes} requires owner approval.\n"
         )
-    if template is not None:
-        # Render the index from index/section/pos/label. Direct insertion is the fallback without a template.
-        if not _index.get_fields(body)["index"]:
-            body = _index.set_fields(body, _index.place(root, name, _record_type(text), template))
+    # Preserve explicit valid thematic placement. A root without a template has a single index,
+    # MEMORY.md: its doctor and its clients read no other file.
+    index_name = _index.INTAKE_INDEX if auto and template is not None else _index.INDEX_NAME
+    if template is not None and not fields["index"]:
+        body = _index.set_fields(body, _index.place(root, name, _record_type(text), template, index_name=index_name))
     line = index_line(name, _field(text, "description", name), _field(text, "hook"), filename=dest.name)
     old = note_path(root, pp.supersedes) if supersedes_apply else None
-    index_names = template["files"] if template is not None else ("MEMORY.md",)
+    index_names = template["files"] if template is not None else (index_name,)
     try:
         before = {root / fname: _bytes_or_missing(root / fname) for fname in index_names}
         if old is not None:
@@ -698,7 +712,7 @@ def admit(name: str, root=None, ledger_path=None, witness="", owner_word: bool =
         if template is not None:
             inserted = bool(_index.write_all(root, template, ledger_path, reason=f"Admit {name}: render index"))
         else:
-            inserted = _insert_index_line(root, _record_type(text), line, ledger_path)
+            inserted = _insert_index_line(root, _record_type(text), line, ledger_path, index_name=index_name)
         if old is not None and old.exists():
             old_format = old.read_bytes().decode("utf-8")
             otext = io.StringIO(old_format, newline=None).read()
@@ -724,19 +738,22 @@ def admit(name: str, root=None, ledger_path=None, witness="", owner_word: bool =
 
 
 def _drop_index_line(root: Path, name: str, ledger_path=None) -> bool:
-    idx = root / "MEMORY.md"
-    if not idx.exists():
-        return False
-    text = idx.read_bytes().decode("utf-8")
-    bom = "\ufeff" if text.startswith("\ufeff") else ""
-    lines = text.removeprefix("\ufeff").splitlines(keepends=True)
-    kept = [line for line in lines if f"({name})" not in line]
-    if kept == lines:
-        return False
-    _write(idx, _pp.preserve_format(bom + "".join(kept), text))
-    _ledger.seal("MEMORY.md", "update", f"Index: retired note {name}", names.NAME,
-                 root=root, ledger_path=ledger_path)
-    return True
+    changed = False
+    for filename in (_index.INDEX_NAME, _index.INTAKE_INDEX):
+        idx = root / filename
+        if not idx.exists():
+            continue
+        text = idx.read_bytes().decode("utf-8")
+        bom = "\ufeff" if text.startswith("\ufeff") else ""
+        lines = text.removeprefix("\ufeff").splitlines(keepends=True)
+        kept = [line for line in lines if f"({name})" not in line]
+        if kept == lines:
+            continue
+        _write(idx, _pp.preserve_format(bom + "".join(kept), text))
+        _ledger.seal(filename, "update", f"Index: retired note {name}", names.NAME,
+                     root=root, ledger_path=ledger_path)
+        changed = True
+    return changed
 
 
 def retire(name: str, reason: str, root=None, ledger_path=None, extra=None) -> dict:
@@ -885,21 +902,6 @@ def baseline_index(root, ledger_path) -> bool:
     return True
 
 
-def _pointer_names(line: str):
-    for match in _INDEX_POINTER.finditer(line):
-        wiki, markdown = match.groups()
-        value = unquote((wiki or markdown).strip().removeprefix("<").removesuffix(">"))
-        value = value.split("#", 1)[0]
-        if wiki:
-            value = value.split("|", 1)[0].strip()
-        value = os.path.normcase(value).replace(os.sep, "/").removeprefix("./")
-        value = value.removeprefix("_pending/").removeprefix("./")
-        if wiki and not value.lower().endswith(".md"):
-            value += ".md"
-        if "/" not in value and value.lower().endswith(".md"):
-            yield value
-
-
 def _admitted_index_lines(root: Path, entries: list, hashes: dict) -> tuple[set, set]:
     retired = _ledger.retired_names(entries)
     admitted = {e["path"] for e in entries if e["op"] == "admit"
@@ -938,7 +940,7 @@ def unlisted_notes(root, ledger_path) -> list[str]:
     entries = _ledger._read(ledger_path)
     admitted, _ = _admitted_index_lines(root, entries, _ledger._state(entries))
     listed = {name for index in root.glob("MEMORY*.[mM][dD]")
-              for line in index.read_text(encoding="utf-8").splitlines() for name in _pointer_names(line)}
+              for line in index.read_text(encoding="utf-8").splitlines() for name in _index.pointer_names(line)}
     return sorted(name for name in admitted - listed if (root / name).is_file())
 
 
@@ -958,7 +960,7 @@ def _archive_index_lines(root: Path, removed: list[str]) -> None:
         _write(path, updated, expected=original)
 
 
-def review_index(root, ledger_path) -> dict:
+def review_index(root, ledger_path, *, change=None) -> dict:
     """Quarantine unsafe client-written lines and seal the accepted index bytes."""
     root = Path(root)
     path = _index_path(root)
@@ -973,15 +975,26 @@ def review_index(root, ledger_path) -> dict:
     hashes = _ledger._state(entries)
     admitted, generated = _admitted_index_lines(root, entries, hashes)
     held = {os.path.normcase(p.name) for p in _pending_notes(root) if p.is_file()} - admitted
+    unapproved_hot = {os.path.normcase(rel) for rel in _index.unapproved_hot_links(root, original, entries, hashes)}
+    if unapproved_hot and change and (recorded_hash := hashes.get(_index.INDEX_NAME)):
+        from . import edits
+
+        before, _ = edits.recorded_text(root, _index.INDEX_NAME, recorded_hash, original.decode("utf-8"), change)
+        if before is not None:
+            unapproved_hot -= _index._hot_links(before)
     kept = []
     flags = set()
     for line, ending in parts:
         digest = _line_hash(line)
+        if unapproved_hot.intersection(_index.pointer_names(line)):
+            result["removed"].append(review_edit(path, line)["text"])
+            flags.add("hot-placement")
+            continue
         if trusted[digest]:
             trusted[digest] -= 1
         elif line not in generated and line.strip():
             review = review_edit(path, line)
-            if review["blocking"] or held.intersection(_pointer_names(line)):
+            if review["blocking"] or held.intersection(_index.pointer_names(line)):
                 result["removed"].append(review["text"])
                 flags.update(review["flags"])
                 continue
@@ -1044,6 +1057,12 @@ def seal_edit(path, reason: str, actor: str = "claude", root=None, ledger_path=N
     out = {"sealed": False, "entry": None, "rel": rel, "name": Path(rel).stem, "flags": [], "blocking": [],
            "advisory": [], "authority": "", "reason": ""}
     extra, note, checked = None, "", source.read_bytes()
+    if rel == _index.INDEX_NAME:
+        entries = _ledger._read(ledger_path)
+        rejected = _index.unapproved_hot_links(root, checked, entries, _ledger._state(entries))
+        if rejected:
+            out["reason"] = "Approve hot placement on the notes, then render the index"
+            return out
     if rel.lower().endswith(".md") and not Path(rel).name.startswith("MEMORY"):
         original = checked.decode("utf-8")
         text = io.StringIO(original, newline=None).read()
@@ -1054,21 +1073,32 @@ def seal_edit(path, reason: str, actor: str = "claude", root=None, ledger_path=N
             checked = clean
         _announce_unchecked(rv["unchecked"])
         _mark_unchecked(out["name"], rv["unchecked"], ledger_path)
-        out.update(flags=rv["flags"], blocking=rv["blocking"],
-                   advisory=sorted(set(rv["flags"]) - set(rv["blocking"])))
-        if rv["blocking"]:
+        blocking = list(rv["blocking"])
+        current_sha = hashlib.sha256(checked).hexdigest()
+        if _index.promotes_hot(root, rel, rv["text"], ledger_path) and current_sha != _ledger.sealed_sha(rel, ledger_path):
+            blocking.append("hot-placement")
+        out.update(flags=sorted(set(rv["flags"]) | set(blocking)), blocking=blocking,
+                   advisory=sorted(set(rv["flags"]) - set(blocking)))
+        gap = rv["unchecked"].get("private-prefixes", "")
+        if gap.startswith("portable-"):
+            out["reason"] = f"private-prefixes={gap}"
+            return out
+        if blocking:
             if confirm is None:
-                out["reason"] = f"Blocking flags {rv['blocking']} require owner approval outside the agent"
+                out["reason"] = f"Blocking flags {blocking} require owner approval outside the agent"
                 return out
-            c = confirm({"action": "seal", "name": out["name"], "flags": rv["blocking"],
-                         "bind": hashlib.sha256(checked).hexdigest(), "head": _head(rv["text"], rv["flags"])})
+            c = confirm({"action": "seal", "name": out["name"], "flags": blocking,
+                         "bind": current_sha, "head": _head(rv["text"], rv["flags"])})
             if not c.get("ok"):
                 out["reason"] = f"Owner confirmation: {c.get('reason') or 'none'}"
                 return out
             extra = {"authority": c.get("authority") or "owner-confirmed", "confirm_msg": c.get("confirm_msg"),
                      "confirm_req": c.get("confirm_req")}
+            if "hot-placement" in blocking and extra["authority"] not in _ledger.OWNER_WORD:
+                out["reason"] = "Hot placement requires owner approval"
+                return out
             out["authority"] = extra["authority"]
-            note = f" · Blocking flags {', '.join(rv['blocking'])} cleared by owner approval"
+            note = f" · Blocking flags {', '.join(blocking)} cleared by owner approval"
         if out["advisory"]:
             note += f" · Advisory flags {', '.join(out['advisory'])}"
     # Only the text that was checked, and that the owner was asked about, gets a link.
@@ -1119,8 +1149,16 @@ def admit_all_owner(root=None, ledger_path=None, waiting=None) -> list:
     return out
 
 
-def _admissible(pp, owner_word: bool = False) -> tuple:
+def _admissible(pp, owner_word: bool = False, *, path=None, text=None) -> tuple:
     """Apply the shared blocking-flag and session-lifetime checks for admit and second-case merge."""
+    policy = _d.portable_policy()
+    if policy is not None:
+        gap = policy[1] or _d.private_zones()[1]
+        if gap:
+            return False, f"private-prefixes={gap}"
+        # Pending notes can predate an owner's revision of the zone inventory.
+        if path is not None and text is not None:
+            pp.flags = sorted(set(pp.flags) | set(_d.phi(path, text.replace("\\", "/"))))
     if pp.lifetime == "session":
         return False, "lifetime: session cannot enter the index"
     blocking = blocking_flags(pp)
@@ -1174,7 +1212,7 @@ def collapse_second_case(root=None, ledger_path=None) -> list:
         keys = {_source_key(pp) for _, pp, _, _, _ in items}
         if None in keys or len(keys) < 2:
             continue
-        if any(not _admissible(pp)[0] for _, pp, _, _, _ in items):
+        if any(not _admissible(pp, path=root / p.name, text=t)[0] for p, pp, _, t, _ in items):
             continue
         if any(pp.supersedes and not _valid_name(pp.supersedes) for _, pp, _, _, _ in items):
             # Leave the group intact if admit would reject an invalid supersedes name.

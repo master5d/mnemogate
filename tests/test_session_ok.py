@@ -478,3 +478,14 @@ def test_package_reads_the_selection_from_the_user_file(tmp_path):
     config = json.loads(package.settings.read_text(encoding="utf-8"))
     package.settings.write_text(json.dumps({**config, "languages": ["ru"]}), encoding="utf-8")
     assert package.run(sys.executable, "-S", "-X", "utf8", "-c", code, cwd=package.package.parent).strip() == RUSSIAN["approve"]
+
+
+def test_a_package_in_a_folder_named_app_still_takes_replies(tmp_path):
+    """A container often keeps the code in /app, next to /bin."""
+    copy = Copy(tmp_path / "app" / "src", "mnemogate")
+    for name in ("bin", "profile"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "app" / "manifest.json").write_text("{}", encoding="utf-8")
+    copy.run(sys.executable, "-S", "-c", "from mnemogate import detectors, session_ok\n"
+             "assert session_ok.pending(store='replies', session_id='s1') == [], 'replies'\n"
+             "assert detectors.portable_policy() is None, 'zones'\n", cwd=copy.package.parent)

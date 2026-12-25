@@ -11,11 +11,14 @@ as static lines and report them for the owner to reconcile.
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
+import os
 import re
 import sys
 import time
 from pathlib import Path
+from urllib.parse import unquote
 
 from . import names
 from . import ledger as _ledger
@@ -24,6 +27,7 @@ from . import paths as _paths
 
 INDEX_NAME = "MEMORY.md"
 INDEX_PREFIX = "MEMORY-"
+INTAKE_INDEX = "MEMORY-auto.md"
 INDEX_MAX_UNITS = 25_000
 # Keep the template with its memory root so temporary roots stay independent.
 TEMPLATE_NAME = ".memory-index.json"
@@ -31,6 +35,10 @@ EXPIRE_DAYS = 21
 FIELDS = ("index", "section", "pos", "label", "hook")
 
 _LINK = re.compile(r"\[([^\]]*)\]\(([^)\s]+\.[mM][dD])\)")
+_INDEX_POINTER = re.compile(
+    r"\[\[([^\]\n]+)\]\]|\[[^\]]*\]\(\s*(<[^>]+>|[^)\s]+)"
+    r"""(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)"""
+)
 _FM_END = re.compile(r"\A---\r?\n.*?\r?\n---\r?\n", re.S)
 
 
@@ -185,7 +193,15 @@ def load_template(path=None, root=None) -> dict | None:
     p = template_path(path, root)
     if not p.is_file():
         return None
-    return json.loads(p.read_text(encoding="utf-8"))
+    template = json.loads(p.read_text(encoding="utf-8"))
+    defaults = {**DEFAULT_SECTION, **template.get("default_section", {})}
+    if INTAKE_INDEX not in template["files"]:
+        template["files"][INTAKE_INDEX] = {
+            "index": topic_of(INTAKE_INDEX),
+            "header": ["# Memory intake"],
+            "sections": [{"title": title, "items": []} for title in dict.fromkeys(defaults.values()) if title],
+        }
+    return template
 
 
 def save_template(t: dict, path=None, root=None) -> None:
@@ -314,10 +330,16 @@ def render_file(fname: str, spec: dict, notes: dict) -> str:
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
-def render_all(root: Path, template: dict) -> dict:
-    by_index = collect(root)
+def render_all(root: Path, template: dict, *, records=None) -> dict:
+    by_index = collect(root) if records is None else _group_notes(records)
     return {fname: render_file(fname, spec, by_index.get(spec["index"], {}))
-            for fname, spec in template["files"].items()}
+            for fname, spec in template["files"].items()
+            if _should_render(root, fname, spec, by_index)}
+
+
+def _should_render(root: Path, fname: str, spec: dict, by_index: dict) -> bool:
+    return (fname != INTAKE_INDEX or (root / fname).is_file() or bool(by_index.get(spec["index"]))
+            or any(section.get("static") for section in spec["sections"]))
 
 
 class IndexOrphans(Exception):
@@ -364,14 +386,20 @@ def write_all(root: Path, template: dict, ledger_path=None, *, reason: str = "Re
     """Explicit renders raise IndexOrphans before writing. Admission and retirement
     render after updating the note, so warn and finish those operations.
     """
-    lost = orphans(root, template)
+    records = list(_record_fields(root))
+    candidates = {p.name for p, fields in records if fields["index"] == "hot"}
+    pending_hot = pending_hot_promotions(root, candidates, ledger_path)
+    lost = _find_orphans(records, template)
+    lost.extend({"file": name, "reason": "seal with owner approval before rendering into hot"}
+                for name in sorted(pending_hot))
     if lost and strict:
         raise IndexOrphans(lost)
     if lost:
         print(f"{names.NAME}: OUTSIDE INDEX {len(lost)}. Render will omit these notes ({names.NAME} index check): "
               + "; ".join(f"{r['file']} ({r['reason']})" for r in lost), file=sys.stderr)
     changed = []
-    for fname, text in render_all(root, template).items():
+    records = [(p, fields) for p, fields in records if p.name not in pending_hot]
+    for fname, text in render_all(root, template, records=records).items():
         p = root / fname
         old = p.read_bytes().decode("utf-8") if p.is_file() else None
         text = _pp.preserve_format(text, old or "")
@@ -394,6 +422,8 @@ def check(root=None, template_path=None) -> dict:
     by_index = _group_notes(records)
     out, total = {}, 0
     for fname, spec in t["files"].items():
+        if not _should_render(root, fname, spec, by_index):
+            continue
         text = render_file(fname, spec, by_index.get(spec["index"], {}))
         p = root / fname
         cur = p.read_text(encoding="utf-8-sig") if p.is_file() else ""
@@ -412,16 +442,128 @@ def check(root=None, template_path=None) -> dict:
 
 # Place new notes
 
-def place(root: Path, name: str, type_: str, template: dict) -> dict:
-    """Choose the hot index, type section or first section, and next position without writing."""
+def place(root: Path, name: str, type_: str, template: dict | None, *, index_name: str = INDEX_NAME) -> dict:
+    """Choose the index's type section or first section, and next position without writing."""
+    template = template or {}
     section = template.get("default_section", DEFAULT_SECTION).get(type_) or DEFAULT_SECTION["reference"]
-    hot = template["files"].get(INDEX_NAME, {"sections": []})
-    titles = [s["title"] for s in hot["sections"]]
-    if section not in titles:
-        section = titles[0] if titles else section
-    rows = collect(root).get("hot", {}).get(section, [])
+    spec = template.get("files", {}).get(index_name, {"sections": []})
+    titles = [s["title"] for s in spec["sections"]]
+    if titles and section not in titles:
+        section = titles[0]
+    bucket = spec.get("index", topic_of(index_name))
+    rows = collect(root).get(bucket, {}).get(section, [])
     pos = max((r[0] for r in rows), default=0) + 1
-    return {"index": "hot", "section": section, "pos": str(pos), "label": name}
+    return {"index": bucket, "section": section, "pos": str(pos), "label": name}
+
+
+def _auto_admitted(entries: list) -> set[str]:
+    active = set()
+    for link in entries:
+        name, op = link["path"], link["op"]
+        if not name or "/" in name or "\\" in name or not name.lower().endswith(".md"):
+            continue
+        if op == "admit" and _ledger.authority(link) == "auto":
+            active.add(name)
+        elif op in ("admit", "remove", "retire"):
+            active.discard(name)
+    return active
+
+
+def _hot_links(data: bytes) -> set[str]:
+    return {name for line in data.decode("utf-8-sig").splitlines() for name in pointer_names(line)}
+
+
+def pointer_names(line: str):
+    """Yield normalized note names for Markdown and wiki pointers."""
+    for match in _INDEX_POINTER.finditer(line):
+        wiki, markdown = match.groups()
+        value = unquote((wiki or markdown).strip().removeprefix("<").removesuffix(">"))
+        value = value.split("#", 1)[0]
+        if wiki:
+            value = value.split("|", 1)[0].strip()
+        value = os.path.normcase(value).replace(os.sep, "/").removeprefix("./")
+        value = value.removeprefix("_pending/").removeprefix("./")
+        if wiki and not value.lower().endswith(".md"):
+            value += ".md"
+        if "/" not in value and value.lower().endswith(".md"):
+            yield value
+
+
+def _hot_bytes(root: Path) -> bytes:
+    try:
+        return (root / INDEX_NAME).read_bytes()
+    except FileNotFoundError:
+        return b""
+
+
+def _listed_hot(root: Path) -> set[str]:
+    return _hot_links(_hot_bytes(root))
+
+
+def _sealed_hot(root: Path, recorded: dict) -> set[str]:
+    data = _hot_bytes(root)
+    if hashlib.sha256(data).hexdigest() != recorded.get(INDEX_NAME):
+        return set()
+    return _hot_links(data)
+
+
+def template_lost(root: Path, entries: list) -> bool:
+    """Tell a root whose template disappeared from a root that never had one.
+
+    The gate logs `update` when it renders a topic index. A topic file made by hand has no such link.
+    An older version wrote MEMORY-auto.md without a template too, so that file proves nothing.
+    """
+    return load_template(root=root) is None and any(
+        link["op"] == "update" and link["path"].startswith(INDEX_PREFIX) and link["path"] != INTAKE_INDEX
+        and (root / link["path"]).is_file() for link in entries)
+
+
+def _has_hot_tier(root: Path, entries: list) -> bool:
+    return load_template(root=root) is not None or template_lost(root, entries)
+
+
+def promotes_hot(root: Path, rel: str, text: str, ledger_path=None) -> bool:
+    """Require owner confirmation for moving an auto admission into the hot index."""
+    if get_fields(text)["index"] != "hot":
+        return False
+    entries = _ledger._read(ledger_path)
+    return (_has_hot_tier(root, entries) and rel in _auto_admitted(entries)
+            and os.path.normcase(rel) not in _sealed_hot(root, _ledger._state(entries)))
+
+
+def pending_hot_promotions(root: Path, candidates: set[str], ledger_path=None) -> set[str]:
+    if not candidates:
+        return set()
+    entries = _ledger._read(ledger_path)
+    approved = _ledger._state(entries)
+    prior = _sealed_hot(root, approved)
+    protected = candidates & _auto_admitted(entries)
+    return {rel for rel in protected if os.path.normcase(rel) not in prior
+            and _ledger._sha_file(root / rel) != approved.get(rel)}
+
+
+def unapproved_hot_links(root: Path, data: bytes, entries: list, recorded: dict) -> set[str]:
+    """Do not let a hand-added pointer become the recorded hot placement of an auto note.
+
+    A root without a template has one index and no hot tier: the gate itself lists auto notes there.
+    """
+    if not _has_hot_tier(root, entries):
+        return set()
+    if hashlib.sha256(data).hexdigest() == recorded.get(INDEX_NAME):
+        return set()
+    listed = _hot_links(data)
+    unapproved = set()
+    for rel in _auto_admitted(entries):
+        if os.path.normcase(rel) not in listed:
+            continue
+        note = root / rel
+        if note.is_file():
+            content = note.read_bytes()
+            if (hashlib.sha256(content).hexdigest() == recorded.get(rel)
+                    and get_fields(content.decode("utf-8-sig"))["index"] == "hot"):
+                continue
+        unapproved.add(rel)
+    return unapproved
 
 
 # ---------------------------------------------------------------- half-life

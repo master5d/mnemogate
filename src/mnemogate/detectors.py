@@ -49,12 +49,26 @@ def _settings():
     return None if s.error else s
 
 
+def portable_policy():
+    try:
+        from .lab_zones import portable_declaration
+        return portable_declaration()
+    except ImportError:
+        folder, app = Path(__file__).absolute().parents[1:3]
+        if (app.name, folder.name) == ("app", "secops") and (app.parent / "profile").is_dir():
+            return (), "portable-builtins-unavailable"
+        return None
+
+
 def declared_zones() -> "tuple[tuple[str, ...], str | None]":
     """Return declared prefixes and their status.
 
     None means no declaration. An empty status means a valid declaration, including an empty list.
     Relative paths and globs report a gap. Other valid entries still apply.
     """
+    if portable_policy() is not None:
+        # zones() already includes this profile's owner declaration.
+        return (), None
     s = _settings()
     if s is None or s.private_prefixes is None:
         return (), None
@@ -108,6 +122,14 @@ def phi(path, text: str, declared: "tuple[str, ...]" = ()) -> list:
     if p.startswith(prefixes) or any(f in p for f in PRIVATE_FRAGMENTS):
         return ["phi"]
     body = text.lower()
+    policy = portable_policy()
+    if policy is not None:
+        normalized = body.replace("\\", "/")
+        for prefix in policy[0]:
+            root = prefix.rstrip("/")
+            if (p == root or prefix in normalized or
+                    root and re.search(re.escape(root) + r"""(?=$|[\s)\]}"'`.!,;:])""", normalized)):
+                return ["phi"]
     if any(f in body for f in PRIVATE_FRAGMENTS) or any(pre in body for pre in prefixes):
         return ["phi"]
     if any(rx.search(text) for rx in _PHI_CONTENT):
@@ -265,6 +287,9 @@ def unchecked(outbound_flagged: bool, inventory: "Path | None" = None) -> dict[s
     """
     out = {}
     reason = private_zones()[1]
+    policy = portable_policy()
+    if policy is not None and policy[1]:
+        reason = policy[1]
     if reason in ("", "zones-not-declared"):
         declared = declared_zones()[1]
         reason = reason if declared is None else declared

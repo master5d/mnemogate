@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import cli, edits, ledger, names, projects, quarantine, session_ok, settings
+from . import cli, edits, index, ledger, names, projects, quarantine, session_ok, settings
 
 
 def _notice_dir():
@@ -63,7 +63,7 @@ def _post_tool_use(payload):
     path = Path(raw_path)
     if path.suffix.lower() != ".md" or not path.is_file():
         return
-    is_index = path.resolve().name == "MEMORY.md"
+    is_index = path.resolve().name in (index.INDEX_NAME, index.INTAKE_INDEX)
     if path.name.startswith("MEMORY") and not is_index:
         return
     key, ledger_path = None, None
@@ -99,7 +99,8 @@ def _post_tool_use(payload):
                 messages.append(cli._check_write(str(path), root, ledger_path, agent, key=key,
                                                  semantic=semantic, change=edits.change_of(payload)))
             # A held note can already have a pointer: the client may write the index first.
-            messages.append(_review_index(root, ledger_path))
+            change = edits.change_of(payload) if path.name == index.INDEX_NAME else None
+            messages.append(_review_index(root, ledger_path, change=change))
             if is_index:
                 messages.append(_unlisted(root, ledger_path))
             text = " ".join(message for message in messages if message)
@@ -110,9 +111,9 @@ def _post_tool_use(payload):
             cli._emit(f"{names.NAME}: check failed (SettingsError: {exc})")
 
 
-def _review_index(root, ledger_path):
+def _review_index(root, ledger_path, *, change=None):
     try:
-        result = quarantine.review_index(root, ledger_path)
+        result = quarantine.review_index(root, ledger_path, change=change)
     except Exception as exc:
         return f"{names.NAME}: MEMORY.md was not reviewed ({type(exc).__name__}: {_one_line(exc)})."
     count = len(result["removed"])
@@ -128,13 +129,13 @@ def _unlisted(root, ledger_path):
     try:
         missing = quarantine.unlisted_notes(root, ledger_path)
     except Exception as exc:
-        return f"{names.NAME}: could not look for notes without a line in MEMORY.md ({type(exc).__name__})."
+        return f"{names.NAME}: could not look for notes without an index line ({type(exc).__name__})."
     if not missing:
         return ""
     subject = "1 admitted note has" if len(missing) == 1 else f"{len(missing)} admitted notes have"
     more = f" and {len(missing) - 5} more" if len(missing) > 5 else ""
-    return (f"{names.NAME}: {subject} no line in MEMORY.md: {', '.join(missing[:5])}{more}. "
-            "A new session will not see them. Add the lines back unless the user asked to drop them.")
+    return (f"{names.NAME}: {subject} no line in any memory index: {', '.join(missing[:5])}{more}. "
+            "Restore their intended placement unless the user asked to drop it.")
 
 
 def _project_health(root, key, deadline):

@@ -102,6 +102,13 @@ Passing `--witness` for a non-owner note still requires confirmation. Review,
 retirement, sealing an edit with blocking flags, and keeping a note in the hot index
 also use this level. The hot index is `MEMORY.md`, the file that every session reads.
 
+A project can split its index into several files with a template: `index migrate` makes it.
+Then an automatically admitted note gets its line in `MEMORY-auto.md`, not in `MEMORY.md`.
+Moving that note into the hot index needs the owner's word. Without a template
+`MEMORY.md` is the only index, and automatic admission writes there. If the template of a
+split index is lost, the gate admits nothing until `.memory-index.json` is back or
+`index migrate` makes it again.
+
 Run the command to open the request. The owner replies in the same session
 using an approval word and the request name or code shown by the command. The
 accepted approval words depend on the `languages` setting. Repeat the command
