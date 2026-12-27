@@ -95,6 +95,6 @@ There is no telemetry.
 
 ## Requirements
 
-- Python 3.12 or newer. The install command in the README also needs Git and pipx.
+- Python 3.12 or newer. The install command in the README also needs pipx.
 - Claude Code 2.1.295 or newer, with auto memory in files.
 - Windows, macOS or Linux. The test suite is written to pass on all three.

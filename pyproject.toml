@@ -4,7 +4,7 @@ build-backend = "flit_core.buildapi"
 
 [project]
 name = "mnemogate"
-version = "0.2.0"
+version = "0.2.1"
 description = "Screen memory notes before admission and keep a hash-chained record of decisions."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -20,7 +20,7 @@ Issues = "https://github.com/master5d/mnemogate/issues"
 mnemogate = "mnemogate.cli:main"
 
 [tool.flit.sdist]
-include = ["README.md", "SPEC.md", "demo.py", "FORMAT.md", "SECURITY.md", "CONTRIBUTING.md", "tests/", ".gitattributes", ".github/workflows/tests.yml"]
+include = ["README.md", "SPEC.md", "demo.py", "FORMAT.md", "SECURITY.md", "CONTRIBUTING.md", "tests/", ".gitattributes", ".github/workflows/tests.yml", ".github/workflows/publish.yml"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

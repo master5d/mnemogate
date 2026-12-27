@@ -5,7 +5,7 @@ mnemogate checks the notes that Claude Code writes to its memory folder. It move
 new note out of the way until you decide, and it keeps a record of what was let in.
 
 ```sh
-pipx install git+https://github.com/master5d/mnemogate
+pipx install mnemogate
 mnemogate install-hooks --client claude-code
 mnemogate doctor --client claude-code
 ```
@@ -76,7 +76,7 @@ other packages, and its checks open no network connection.
 
 ## Install
 
-You need Python 3.12 or newer, Git, [pipx](https://pipx.pypa.io), and Claude Code 2.1.295 or
+You need Python 3.12 or newer, [pipx](https://pipx.pypa.io), and Claude Code 2.1.295 or
 newer.
 
 `install-hooks` adds its hooks to the settings of Claude Code, keeps your other hooks and
@@ -94,7 +94,7 @@ mnemogate install-hooks --client claude-code --adopt
 fails until the settings match:
 
 ```sh
-pipx install --force git+https://github.com/master5d/mnemogate
+pipx install --force mnemogate
 mnemogate install-hooks --client claude-code
 ```
 
