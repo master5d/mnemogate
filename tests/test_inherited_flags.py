@@ -34,11 +34,11 @@ class InheritedFlags(MemoryCase):
         self.assertEqual(r["inherited"], ["identifier"])
 
     def test_semantics_unchanged_flag_stays_and_record_is_held(self):
-        r = self.check("feedback_stale2", pending("feedback_stale2", ["identifier"], CLEAN))
-        self.assertIn("identifier", r["flags"])
+        r = self.check("feedback_stale2", pending("feedback_stale2", ["injection"], CLEAN))
+        self.assertIn("injection", r["flags"])
         self.assertFalse(r["auto"]["admitted"], r)
         self.assertTrue(self.exists("_pending/feedback_stale2.md"))
-        self.assertIn("identifier", passport.parse(self.read("_pending/feedback_stale2.md"))[0].flags)
+        self.assertIn("injection", passport.parse(self.read("_pending/feedback_stale2.md"))[0].flags)
 
     def test_flag_still_found_in_text_is_not_inherited(self):
         r = self.check("feedback_live", pending("feedback_live", ["identifier"], WITH_EMAIL))
@@ -99,9 +99,9 @@ class HookMessage(unittest.TestCase):
         return " ".join(json.loads(line)["systemMessage"] for line in result.stdout.splitlines() if line.strip())
 
     def test_message_explains_inherited_flag(self):
-        msg = self.run_check("_pending/feedback_msg.md", pending("feedback_msg", ["identifier"], CLEAN))
+        msg = self.run_check("_pending/feedback_msg.md", pending("feedback_msg", ["injection"], CLEAN))
         self.assertIn("inherited from frontmatter", msg)
-        self.assertIn("identifier", msg)
+        self.assertIn("injection", msg)
 
     def test_message_silent_about_inheritance_for_clean_record(self):
         msg = self.run_check("_pending/feedback_msg_ok.md", pending("feedback_msg_ok", [], CLEAN))

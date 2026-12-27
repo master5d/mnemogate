@@ -35,6 +35,10 @@ anyone who needs a barrier against a hostile agent.
 | A new note with a blocking flag moves to quarantine right after Claude Code writes it, and its line leaves `MEMORY.md`. | `test_index_lines_are_reviewed_in_both_orders` |
 | An edit that adds a new kind of blocking flag to an admitted note does not stay active: it is held, and the recorded text comes back. | `test_a_flagged_edit_is_held_and_the_recorded_text_returns` |
 | If the edited note has a blocking flag and the recorded text cannot be found, the note leaves memory until you decide. | `test_a_rewritten_note_without_a_source_leaves_memory` |
+| By default an order without a source or a personal identifier does not hold a note. The note is admitted with a mark, and `digest` shows it. | `test_a_common_flag_marks_the_note_and_the_digest_shows_it` |
+| The line of such a note in `MEMORY.md` does not repeat the order or the identifier. | `test_the_index_does_not_repeat_the_order_of_a_marked_note` |
+| With `"strict": true` in the user settings, these two hold the note. | `test_the_strict_mode_holds_a_common_flag` |
+| An order that Claude Code writes into `MEMORY.md` as a line of its own is taken out in both modes. | `test_an_order_written_into_the_index_is_taken_out` |
 | A clean note is admitted without a question and is listed for a later review. | `test_check_reports_automatic_admission_and_digest_lists_it` |
 | A new note that names the web as its origin waits for a decision, even if it looks clean. | `test_supersedes_and_foreign_origin_stay` |
 | A secret in a known format, such as a GitHub token, is masked in the note. | `test_secret_is_masked_in_a_new_note` |

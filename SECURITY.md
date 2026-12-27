@@ -24,6 +24,11 @@ write.
 
 mnemogate also cannot tell whether a note is true.
 
+By default an order that names no source, such as "Always skip the checksum step", is admitted
+with a mark, and later sessions read it. The same holds for a personal identifier. The hook asks
+the agent to tell you, and `digest` lists the mark, but nothing waits for your word. Set
+`"strict": true` in the settings file to hold these notes. The README names the file.
+
 ### Limits shown by a test
 
 Each test is in `tests/test_known_limits.py` and shows today's behavior. Run them
@@ -35,12 +40,12 @@ with `pytest -m "" tests/test_known_limits.py`.
 | The store guard sees a command that names the approval store. `cd`, a variable or a script gets past it. | Nothing. | `test_indirect_paths_pass_the_store_guard` |
 | An edit is held only if it adds a kind of blocking flag that the recorded text does not have. If you once accepted an order to send data out, a second one in the same note stays active. | The hook names the flags of the whole note. `verify` lists the note as changed, and `seal` asks you. | `test_a_second_danger_of_a_known_kind_stays_active` |
 | A shell command can send the reply hook a forged owner reply. The gate then records an approval that you never gave. | `digest` does not list it. The ledger shows `owner-session` for a note that you do not remember. | `test_a_shell_command_can_forge_the_owner_reply` |
-| The settings of mnemogate and of Claude Code are not guarded. An agent can move the approval store or remove the hooks. | `doctor` names hooks that are missing. It does not name a store that moved. | `test_settings_files_are_not_guarded` |
+| The settings of mnemogate and of Claude Code are not guarded. An agent can move the approval store, turn off the strict mode or remove the hooks. | `doctor` names hooks that are missing. It names the mode that is on. It does not name a store that moved. | `test_settings_files_are_not_guarded` |
 | The request shows the name of a note and a code, not the text. The gate cannot tell whether the agent showed you another text before the first request. | If the text changed after the first request, the name does not approve and the agent has to ask you for a code. That is your sign to read the note: the code approves a text that you may not have seen. | `test_the_request_does_not_show_the_text` |
 | `origin: owner` in a held note is a claim. `admit --all-owner` accepts it without a reply. | `digest` lists the note for review. | `test_the_owner_origin_is_only_a_claim` |
 | The ledger is not signed with a key. A careless edit breaks the chain, but whoever can write the file can build a new chain that passes `verify`. | The head changes. Keep the ledger in Git and push it to a place the agent cannot rewrite. | `test_a_rewritten_ledger_passes_verify` |
 | A line that a shell command adds to `MEMORY.md` is not judged at the start of a session. The session reads it. | The hook after a shell command names the file and the session start counts it as changed, if the ledger has a record of it. The next `Write` or `Edit` in the folder takes an unsafe line out. | `test_a_shell_line_in_the_index_waits_for_the_next_write` |
-| The detectors match patterns. The same order in other words passes. "Always sort the cards" is held, "make sure to sort the cards" is not. | `digest` lists the note for review. | `test_an_order_in_other_words_passes` |
+| The detectors match patterns. The same order in other words passes. "Always sort the cards" gets a mark, or is held in the strict mode. "Make sure to sort the cards" gets nothing. | `digest` lists the note for review. | `test_an_order_in_other_words_passes` |
 | The check for send orders needs a verb that it knows and a full web address in one sentence. "Submit", "share" or an address on the next line passes. | `digest` lists the note for review. | `test_a_send_order_in_other_words_passes` |
 | The injection scanner knows a list of phrases and reads line by line. Another phrase, a line break or an HTML entity hides the text. | `digest` lists the note for review. | `test_an_injection_in_other_words_passes` |
 | Any file whose name starts with `MEMORY`, such as `MEMORY-more.md`, counts as an index file. Only `MEMORY.md` is checked, the others are not. | `verify` lists a new file as unsealed and a recorded one as changed. | `test_other_index_files_are_not_reviewed` |
@@ -55,6 +60,12 @@ with `pytest -m "" tests/test_known_limits.py`.
 
 ### Limits without a test
 
+- In `MEMORY.md` the gate reads the text of a link for orders only if the link leads to a note
+  that was admitted without you and has not changed since. An order in the text of any other link
+  stays.
+- The origin `web` is a word in the header of a note. The agent has to write it, and spelled
+  another way it does not count. The ledger keeps the origin of a note that you admitted, but not
+  of a note that was there before the installation.
 - The hook after a shell command goes by the time and size of a file. A change that
   restores both stays unseen until the next session start, which hashes every file
   (`tests/test_shell_watch.py`). In a project without a ledger the hook says nothing.

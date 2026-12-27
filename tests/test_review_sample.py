@@ -75,8 +75,8 @@ def test_digest_json(tmp_path, capsys):
     assert (payload["total"], payload["sample"], payload["seed"]) == (2, 2, 7)
     assert len(payload["rubric"]) == 3
     assert {row["name"]: row for row in payload["rows"]} == {
-        "active": {"name": "active", "summary": "feedback — Sort the cards", "retired": False},
-        "retired": {"name": "retired", "summary": "", "retired": True},
+        "active": {"name": "active", "summary": "feedback — Sort the cards", "retired": False, "flags": []},
+        "retired": {"name": "retired", "summary": "", "retired": True, "flags": []},
     }
 
 

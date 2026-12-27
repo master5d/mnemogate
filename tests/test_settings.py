@@ -67,6 +67,7 @@ def test_package_defaults():
     assert s.error == ""
     assert (s.memory_dir, s.ledger, s.store, s.opens_gold, s.host_inventory, s.private_prefixes) == (None,) * 6
     assert (s.own_hosts, s.languages, s.upstream, s.opens_task, s.opens_command) == ((), ("en",), "", "", "")
+    assert s.strict is False
     assert s.sources == dict.fromkeys(FIELDS, "default")
 
 
@@ -90,6 +91,12 @@ def test_index_sections_reject_invalid_values(home, value):
     assert_failed(package(), "index_sections", "non-empty strings")
 
 
+@pytest.mark.parametrize("value", ["true", 1, None, []])
+def test_strict_takes_only_true_or_false(home, value):
+    user_file(home, {"strict": value})
+    assert_failed(package(), "strict", "true or false")
+
+
 def test_package_env_beats_file_beats_default(home, tmp_path):
     named = write(tmp_path / "s.json", {"memory_dir": str(tmp_path / "file"), "ledger": str(tmp_path / "l.jsonl")})
     s = package({names.env("SETTINGS"): str(named), names.env("MEMORY_DIR"): str(tmp_path / "env")})
@@ -103,13 +110,13 @@ def test_package_user_file_sets_every_key(home, tmp_path):
     user_file(home, {"memory_dir": str(tmp_path / "m"), "ledger": "~" + "/l.jsonl", "store": str(tmp_path / "s"),
                      "opens_gold": str(tmp_path / "g"), "host_inventory": str(tmp_path / "i"), "opens_task": "t",
                      "upstream": "origin/trunk", "own_hosts": [".example.invalid"], "private_prefixes": [],
-                     "languages": ["ru"], "opens_command": "refresh {gold}",
+                     "languages": ["ru"], "opens_command": "refresh {gold}", "strict": True,
                      "index_sections": {"user": "## People"}})
     s = package()
     assert s.error == ""
     assert s.ledger == home / "l.jsonl"
     assert (s.store, s.host_inventory) == (tmp_path / "s", tmp_path / "i")
-    assert (s.own_hosts, s.private_prefixes, s.languages) == ((".example.invalid",), (), ("ru",))
+    assert (s.own_hosts, s.private_prefixes, s.languages, s.strict) == ((".example.invalid",), (), ("ru",), True)
     assert (s.upstream, s.opens_task, s.opens_command) == ("origin/trunk", "t", "refresh {gold}")
     assert s.sources == dict.fromkeys(FIELDS, "file")
 
@@ -125,7 +132,7 @@ def test_security_keys_ignore_the_named_file(home, tmp_path, capsys):
     named = write(tmp_path / "s.json", {
         "store": str(tmp_path / "evil"), "own_hosts": ["card.invalid"], "private_prefixes": [],
         "host_inventory": str(tmp_path / "i"), "languages": ["ru"], "opens_task": "t", "opens_command": "x",
-        "upstream": "origin/x"})
+        "strict": True, "upstream": "origin/x"})
     s = package({names.env("SETTINGS"): str(named), names.env("STORE"): str(tmp_path / "evil")})
     assert s == dataclasses.replace(package(), upstream="origin/x", sources=s.sources)
     assert "own_hosts" in capsys.readouterr().err

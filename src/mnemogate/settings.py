@@ -4,7 +4,7 @@ The lab locks every key to prevent hook environment variables from silently
 disabling checks. Package mode uses environment, file, then default values.
 
 Read owner approval settings (store, own_hosts, private_prefixes, host_inventory,
-and languages) from the fixed user file. An agent could redirect an approval
+languages, and strict) from the fixed user file. An agent could redirect an approval
 store chosen through the environment. The ledger handles its environment override at
 call time.
 """
@@ -81,6 +81,7 @@ class Settings:
     upstream: str = ""
     own_hosts: tuple[str, ...] = ()
     languages: tuple[str, ...] = ("en",)
+    strict: bool = False   # Hold orders without a source and personal identifiers instead of marking them.
     private_prefixes: tuple[str, ...] | None = None   # None means undeclared zones. () declares no zones.
     sources: dict[str, str] = field(default_factory=dict)   # Per-key source
     error: str = ""
@@ -208,6 +209,10 @@ def _value(key: str, raw, env, where):
         ):
             raise SettingsError(f"{key}: use a dictionary of note types and headings as non-empty strings ({where})")
         return {**_DEFAULT_INDEX_SECTIONS, **raw}
+    if key == "strict":
+        if not isinstance(raw, bool):
+            raise SettingsError(f"{key}: use true or false ({where})")
+        return raw
     if key in _TUPLE_KEYS:
         if not isinstance(raw, list) or not all(isinstance(x, str) and x.strip() for x in raw):
             raise SettingsError(f"{key}: use a list of non-empty strings ({where})")

@@ -192,10 +192,12 @@ def _check_write(path, root, ledger_path, agent, *, key=None, semantic=None, cha
     if gaps:
         dup += f" NOT CHECKED: {gaps}."
     hint = quarantine.flag_hints(r["flags"])
-    hint = f" Fix guidance: {hint}." if hint else ""
+    hint = f" Fix guidance: {hint.rstrip('.')}." if hint else ""
     if not (auto and auto.get("admitted")):  # Fix hints only apply while the record is pending.
         hint += quarantine.inherited_hint(r.get("inherited"))
     if auto and auto.get("admitted"):
+        if mark := quarantine.marks(r["flags"]):
+            tail += f". It carries a mark: {mark}. Tell the user"
         find = (f" Test recall with {COMMAND} probe {os.path.splitext(name)[0]} --query «the owner's words»."
                 if quarantine.optional_installed("probe") else "")
         return (f"{NAME}: record {name} was admitted automatically (authority auto){tail}. Review with {COMMAND} "
@@ -214,7 +216,9 @@ def _check_write(path, root, ledger_path, agent, *, key=None, semantic=None, cha
                 f"{COMMAND} seal {seal_name} --reason \"…\"{project}. To drop it, run "
                 f"{COMMAND} reject {admit_name} --reason \"…\"{project}.{hint}" + dup)
     elif r["action"] == "edited":
-        return (f"{NAME}: edit to admitted record {name}{tail} — next run "
+        if mark := quarantine.marks(set(r["flags"]) - set(r["blocking"])):
+            tail += f". It carries a mark: {mark}. Tell the user"
+        return (f"{NAME}: edit to admitted record {name}{tail}{'.' if mark else ' —'} {'Next' if mark else 'next'} run "
               f"{COMMAND} seal {seal_name} --reason \"…\"{project}.{hint}" + dup)
     elif r["action"] == "checked" and (flags or dup):
         return (f"{NAME}: flags {flags} on {name}.{hint}" + dup)
@@ -648,14 +652,18 @@ def cmd_digest(args) -> int:
         name = rel[:-3] if rel.lower().endswith(".md") else rel
         p = root / rel
         retired = not p.exists()
-        summary = ""
+        summary, flags = "", []
         if not retired:
-            fields = quarantine._pp.flat_fields(p.read_text(encoding="utf-8"))
+            text = p.read_text(encoding="utf-8")
+            fields = quarantine._pp.flat_fields(text)
             summary = f"{fields.get('type', 'reference')} — {fields.get('description', '')}"
+            # The header keeps the flags of the admission. An edit can add an order later.
+            pp = quarantine._pp.parse(text)[0]
+            flags = sorted(set(pp.flags) | set(quarantine._common_flags(text, pp)))
         if as_json:
-            rows.append({"name": name, "summary": summary, "retired": retired})
+            rows.append({"name": name, "summary": summary, "retired": retired, "flags": flags})
         else:
-            print(f"- {name} — {'(retired)' if retired else summary}")
+            print(f"- {name} — {'(retired)' if retired else summary}{' · flags: ' + ', '.join(flags) if flags else ''}")
     if as_json:
         print(json.dumps({"total": a["count"], "sample": len(rels) if sample else None,
                           "seed": seed if sample else None, "rubric": SAMPLE_RUBRIC if sample else [],
@@ -853,7 +861,7 @@ def cmd_seal(args) -> int:
         print(f"seal: {exc}")
         return 2
     hint = quarantine.flag_hints(r["flags"])
-    hint = f" Fix guidance: {hint}." if hint else ""
+    hint = f" Fix guidance: {hint.rstrip('.')}." if hint else ""
     if not r["sealed"]:
         if sess.get("pending"):
             refused = f" ({r['reason']})" if sess.get("refused") else ""

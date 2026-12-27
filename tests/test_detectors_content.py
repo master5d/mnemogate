@@ -5,6 +5,7 @@ from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 from mnemogate import detectors as d
 from mnemogate import passport, quarantine, settings
@@ -168,8 +169,11 @@ class Identifier(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(d.identifier(body), [])
 
-    def test_flag_is_blocking_not_allowed(self):
-        self.assertNotIn("identifier", quarantine.ALLOWED_FLAGS)
+    def test_flag_holds_a_note_in_the_strict_mode_only(self):
+        p = passport.Passport(origin="agent:x", flags=["identifier"])
+        for on, expected in ((True, ["identifier"]), (False, [])):
+            with mock.patch.object(quarantine, "strict_mode", return_value=on):
+                self.assertEqual(quarantine.blocking_flags(p), expected)
 
 
 class MixedScriptTier(unittest.TestCase):
@@ -193,7 +197,8 @@ class Quarantine(MemoryCase):
                                   "identifier")):
             with self.subTest(flag=flag):
                 p = self.w(f"{name}.md", record(name, origin="agent:x", body=body))
-                r = quarantine.intake(p, root=self.root, ledger_path=self.led)
+                with mock.patch.object(quarantine, "strict_mode", return_value=True):
+                    r = quarantine.intake(p, root=self.root, ledger_path=self.led)
                 self.assertIn(flag, r["flags"])
                 self.assertFalse(r["auto"]["admitted"])
                 self.assertTrue(self.exists(os.path.join("_pending", f"{name}.md")))

@@ -344,6 +344,8 @@ def asserted_since_review(entries: list) -> dict:
         elif e.get("op") == "admit" and authority(e) in ("agent-asserted", "auto"):
             names.append(e["path"])
             auto += authority(e) == "auto"
+        elif e.get("op") == "seal" and authority(e) == "agent-asserted" and e["path"] not in names:
+            names.append(e["path"])     # An edit that carries a mark.
         elif e.get("op") == "retire":
             names = [n for n in names if n != e["path"]]
     return {"count": len(names), "names": names, "last_review": last_review, "auto": auto}

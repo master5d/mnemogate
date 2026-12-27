@@ -162,7 +162,9 @@ def settings_checks(env: Mapping[str, str] | None = None, *,
     memory_source = (f"{general} ({settings.ENV_MEMORY_DIR})"
                      if config.sources.get("memory_dir") == "env" else general)
     return [
-        Check("settings", "ok", f"Loaded settings from {fixed}."),
+        Check("settings", "ok", f"Loaded settings from {fixed}. " + (
+            "Strict mode: an order without a source or a personal identifier holds a note." if config.strict else
+            'An order without a source or a personal identifier marks a note. Set "strict": true to hold it.')),
         _store_check(config.store, fixed),
         *_host_checks(config.own_hosts, fixed),
         *_prefix_checks(config.private_prefixes, fixed, path_rules),

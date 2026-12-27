@@ -66,11 +66,19 @@ Blocking flags stop automatic admission and require approval for individual
 admission or sealing when those operations can proceed. Advisory flags let the
 operation proceed subject to its other checks. Unknown flags count as blocking.
 
+“Marks” means: the flag is advisory by default and blocks in the strict mode. The user
+settings file, `.config/mnemogate/settings.json` in the home folder, turns that mode on with
+`"strict": true`. A settings file named by the environment cannot change it. In both modes
+such a flag blocks a note of origin `web` or `neighbor-lab`, a merge of matching notes, and a
+line without a link that a client writes into `MEMORY.md`. The hook says why a note carries the
+mark, and `digest` lists the flags of each note. If the mark comes from the description, the
+line in `MEMORY.md` names the flag and leaves the text out.
+
 | Flag | Trigger | Agent note | Owner note | Example |
 | --- | --- | --- | --- | --- |
-| `behavioral-unwitnessed` | An imperative with no witness on a non-owner note. | Blocks | Cannot trigger on this origin. Blocks if inherited. | “Always use the side tray.” |
+| `behavioral-unwitnessed` | An imperative with no witness on a non-owner note. | Marks | Cannot trigger on this origin. Marks if inherited. | “Always use the side tray.” |
 | `future-date` | A valid provenance date later than today in a source marker, a recognized header date field, or a date near an owner reference. | Blocks | Blocks | A `created` date of `YYYY-MM-DD` that falls tomorrow. |
-| `identifier` | Text looks like an email address, a bank account number (IBAN), a long digit run, or a grouped identifier. | Blocks | Blocks | An address at the reserved domain `example.invalid`. |
+| `identifier` | Text looks like an email address, a bank account number (IBAN), a long digit run, or a grouped identifier. | Marks | Marks | An address at the reserved domain `example.invalid`. |
 | `injection` | The injection scanner finds a medium- or high-severity pattern. | Blocks | Blocks | An invisible Unicode mark inside an instruction. |
 | `long-description` | The description is longer than 260 characters. | Advises | Advises | The description repeats a whole page of notes. |
 | `mixed-origin` | An agent source marker appears in the prose of an owner note. | Cannot trigger on this origin. Blocks if inherited. | Blocks | An owner note says “[agent:writer] I measured the tray.” |

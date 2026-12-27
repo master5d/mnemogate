@@ -32,6 +32,11 @@ SECTION_BY_TYPE = _index.DEFAULT_SECTION
 ALLOWED_FLAGS = {"secret-redacted", "long-description", "possible-duplicate", "semantic-duplicate",
                  "owner-claim-unmarked", "mixed-script"}
 OWNER_BLOCKING = {"owner-claim-unmarked"}
+# Common in ordinary notes. Without `strict` in settings they mark a note and do not hold it.
+MARK_ONLY = {
+    "behavioral-unwitnessed": "the note gives an order and names nobody who asked for it",
+    "identifier": "the note holds an address or a number that can identify a person",
+}
 _OWNER_MARKER = "[owner YYYY-MM-DD]"
 AUTO_CLAIM_REASON = f"Owner claim without a witness ({_OWNER_MARKER} or a quote). Use manual admit."
 # Explain how to fix provenance flags in hook and seal messages.
@@ -52,6 +57,7 @@ _ADMISSION_ROLLBACK = "Admission rolled back:"
 DESC_MAX = _pp.DESC_MAX
 _NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
 _SUFFIX_RE = re.compile(r"^(.*)__\d+$")
+_LINK_PARTS = re.compile(r"\[|\]\([^)]*\)")
 _LINE_ENDING = re.compile(r"\r\n|\r|\n")
 _INDEX_ARCHIVE = Path(_ledger.INDEX_LINE_ARCHIVE)
 _UNCONDITIONAL = object()
@@ -95,15 +101,29 @@ def _basename(stem: str) -> str:
     return m.group(1) if m else stem
 
 
-def blocking_flags(pp, flags=None) -> list:
-    """Decide which flags block the note. Flags outside ALLOWED_FLAGS always block.
+def strict_mode() -> bool:
+    """Tell whether MARK_ONLY flags hold a note. Settings that cannot be read count as strict."""
+    config = _d._settings()
+    return config is None or config.strict or _d.portable_policy() is not None
+
+
+def blocking_flags(pp, flags=None, *, strict: bool = False) -> list:
+    """Decide which flags block the note. Flags outside ALLOWED_FLAGS block, except MARK_ONLY flags
+    on a note that does not name an external origin, unless the strict mode is on.
     OWNER_BLOCKING also applies to owner notes. Seal can pass new flags for the same passport.
     """
     flags = set(pp.flags if flags is None else flags)
     out = flags - ALLOWED_FLAGS
+    if out & MARK_ONLY.keys() and not strict and pp.origin not in _pp.EXTERNAL_ORIGINS and not strict_mode():
+        out -= MARK_ONLY.keys()
     if _pp.is_owner(pp):
         out |= flags & OWNER_BLOCKING
     return sorted(out)
+
+
+def marks(flags) -> str:
+    """Say in words why an admitted note carries a mark, or return an empty string."""
+    return "; ".join(MARK_ONLY[f] for f in sorted(set(flags or ()) & MARK_ONLY.keys()))
 
 
 def flag_hints(flags) -> str:
@@ -239,6 +259,21 @@ def index_line(name: str, description: str, hook: str = "", *, filename: str | N
     return f"- [{name}]({filename or name + ".md"}) — {text}"
 
 
+def _common_flags(text: str, pp=None) -> list:
+    """Return the MARK_ONLY flags of a text."""
+    return _d.behavioral_unwitnessed(text, pp or _pp.Passport()) + _d.identifier(text)
+
+
+def _pointer(name: str, text: str, filename: str, auto: bool) -> str:
+    """Build the index line of an admitted note. Every session reads the index, so the line of a note
+    that nobody approved does not repeat an order or an identifier from its description.
+    """
+    description, hook = _field(text, "description", name), _field(text, "hook")
+    if auto and (flags := _common_flags(f"{description}\n{hook}", _pp.parse(text)[0])):
+        hook = f"marked {', '.join(flags)}: the text is in the note"
+    return index_line(name, description, hook, filename=filename)
+
+
 def _skip(p) -> dict:
     return {"action": "skipped", "flags": [], "dest": str(p)}
 
@@ -323,7 +358,7 @@ def intake(path, root=None, ledger_path=None, hook_agent=None, semantic=None, ch
     if sealed is not None:
         # Check edits before seal without rewriting the passport. Redact secrets. Hold an edit that adds
         # a blocking flag: seal asks the owner about it. A flag of the recorded text does not hold a typo fix.
-        rv = review_edit(p, text, sealed)
+        rv = _review_admitted(p, rel, text, sealed, ledger_path)
         _announce_unchecked(rv["unchecked"])
         gap = rv["unchecked"].get("private-prefixes", "")
         if gap.startswith("portable-"):
@@ -343,6 +378,10 @@ def intake(path, root=None, ledger_path=None, hook_agent=None, semantic=None, ch
         return {"action": "edited", "flags": rv["flags"], "blocking": rv["blocking"], "dest": str(p), "rel": rel,
                 "unchecked": rv["unchecked"]}
     pp, _rest = _pp.parse(text)
+    if rel.startswith("_pending/") and not strict_mode():
+        # A rewrite of a held note does not turn a text from outside into the agent's own.
+        before = [_pp.parse(t)[0].origin for t in edits._candidates(original, change or {})]
+        pp.origin = next((o for o in before if o in _pp.EXTERNAL_ORIGINS), pp.origin)
     # A hook cannot weaken a declared external origin. A note cannot claim owner status for its author.
     if hook_agent and pp.origin not in _pp.EXTERNAL_ORIGINS:
         pp.origin = f"{_pp.AGENT_PREFIX}{hook_agent}"
@@ -738,7 +777,7 @@ def admit(name: str, root=None, ledger_path=None, witness="", owner_word: bool =
     index_name = _index.INTAKE_INDEX if auto and template is not None else _index.INDEX_NAME
     if template is not None and not fields["index"]:
         body = _index.set_fields(body, _index.place(root, name, _record_type(text), template, index_name=index_name))
-    line = index_line(name, _field(text, "description", name), _field(text, "hook"), filename=dest.name)
+    line = _pointer(name, text, dest.name, auto)
     old = note_path(root, pp.supersedes) if supersedes_apply else None
     index_names = template["files"] if template is not None else (index_name,)
     try:
@@ -882,7 +921,21 @@ def confirm(name: str, evidence: str, actor: str = "claude", root=None, ledger_p
     return {"confirmed": True, "reason": "", "value": pp.confirmed}
 
 
-def review_edit(path, text: str, sealed_sha=None) -> dict:
+def _admitted_from_outside(rel: str, ledger_path=None) -> bool:
+    """Read the origin of an admitted note from the ledger. An edit can drop it from the header, not from there."""
+    reasons = [e.get("reason") or "" for e in _ledger._read(ledger_path) if e["op"] == "admit" and e["path"] == rel]
+    return bool(reasons) and reasons[-1].startswith(tuple(f"Admitted: origin={o};" for o in _pp.EXTERNAL_ORIGINS))
+
+
+def _review_admitted(path, rel: str, text: str, sealed: str | None, ledger_path=None) -> dict:
+    """Check an edit. A note admitted with an external origin keeps the strict rule if an edit drops that origin."""
+    rv = review_edit(path, text, sealed)
+    if (set(rv["flags"]) - set(rv["blocking"])) & MARK_ONLY.keys() and _admitted_from_outside(rel, ledger_path):
+        rv = review_edit(path, text, sealed, strict=True)
+    return rv
+
+
+def review_edit(path, text: str, sealed_sha=None, *, strict: bool = False) -> dict:
     """Check an admitted edit without rewriting its passport.
 
     Always redact secrets. Run the other detectors on changed or unsealed content, so unchanged
@@ -895,7 +948,7 @@ def review_edit(path, text: str, sealed_sha=None) -> dict:
     pp, _rest = _pp.parse(text)
     probe = dataclasses.replace(pp, flags=[])
     new, probe = _pp.detect_all(path, text, probe)
-    return {"changed": True, "text": new, "flags": list(probe.flags), "blocking": blocking_flags(pp, probe.flags),
+    return {"changed": True, "text": new, "flags": list(probe.flags), "blocking": blocking_flags(pp, probe.flags, strict=strict),
             "unchecked": probe.unchecked}
 
 
@@ -945,7 +998,15 @@ def baseline_index(root, ledger_path) -> bool:
     return True
 
 
-def _admitted_index_lines(root: Path, entries: list, hashes: dict) -> tuple[set, set]:
+def _admitted_index_lines(root: Path, entries: list, hashes: dict) -> tuple[set, set, dict]:
+    """Return the admitted names, their index lines, and the line of each note that nobody approved."""
+    auto, strict = {}, strict_mode()    # In the strict mode no order gets in without approval.
+    for e in entries:
+        if e["op"] == "admit":
+            auto[e["path"]] = _ledger.authority(e) == "auto" and not strict
+        elif e["op"] == "seal" and _ledger.authority(e) in _ledger.OWNER_WORD:
+            auto[e["path"]] = False     # The owner approved the text since.
+    unapproved = {}
     retired = _ledger.retired_names(entries)
     admitted = {e["path"] for e in entries if e["op"] == "admit"
                 and "/" not in e["path"] and e["path"].lower().endswith(".md")
@@ -962,7 +1023,10 @@ def _admitted_index_lines(root: Path, entries: list, hashes: dict) -> tuple[set,
             continue
         text = data.decode("utf-8")
         if template is None:
-            lines.add(index_line(path.stem, _field(text, "description", path.stem), _field(text, "hook"), filename=path.name))
+            line = _pointer(path.stem, text, path.name, auto[name])
+            lines.add(line)
+            if auto[name]:
+                unapproved[os.path.normcase(name)] = line
         else:
             records.append((path, _index.get_fields(text)))
     if template is not None and (spec := template["files"].get(_index.INDEX_NAME)):
@@ -970,7 +1034,7 @@ def _admitted_index_lines(root: Path, entries: list, hashes: dict) -> tuple[set,
         for section in spec["sections"]:
             lines.update(_index._render_note(label, name, hook)
                          for _, label, name, hook in sections.get(section["title"], []))
-    return {os.path.normcase(name) for name in admitted}, lines
+    return {os.path.normcase(name) for name in admitted}, lines, unapproved
 
 
 def unlisted_notes(root, ledger_path) -> list[str]:
@@ -981,7 +1045,7 @@ def unlisted_notes(root, ledger_path) -> list[str]:
     """
     root = Path(root)
     entries = _ledger._read(ledger_path)
-    admitted, _ = _admitted_index_lines(root, entries, _ledger._state(entries))
+    admitted, _, _ = _admitted_index_lines(root, entries, _ledger._state(entries))
     listed = {name for index in root.glob("MEMORY*.[mM][dD]")
               for line in index.read_text(encoding="utf-8").splitlines() for name in _index.pointer_names(line)}
     return sorted(name for name in admitted - listed if (root / name).is_file())
@@ -1016,7 +1080,8 @@ def review_index(root, ledger_path, *, change=None) -> dict:
     trusted = Counter(json.loads(baseline)) if baseline is not None else Counter()
     entries = _ledger._read(ledger_path)
     hashes = _ledger._state(entries)
-    admitted, generated = _admitted_index_lines(root, entries, hashes)
+    admitted, generated, unapproved = _admitted_index_lines(root, entries, hashes)
+    written = {line for line, _ in parts}
     held = {os.path.normcase(p.name) for p in _pending_notes(root) if p.is_file()} - admitted
     unapproved_hot = {os.path.normcase(rel) for rel in _index.unapproved_hot_links(root, original, entries, hashes)}
     if unapproved_hot and change and (recorded_hash := hashes.get(_index.INDEX_NAME)):
@@ -1036,10 +1101,17 @@ def review_index(root, ledger_path, *, change=None) -> dict:
         if trusted[digest]:
             trusted[digest] -= 1
         elif line not in generated and line.strip():
-            review = review_edit(path, line)
-            if review["blocking"] or held.intersection(_index.pointer_names(line)):
+            review = review_edit(path, line, strict=True)   # Every session reads this file.
+            pointers = [unapproved[name] for name in _index.pointer_names(line) if name in unapproved]
+            # A client can repeat an order of a marked note in the text of its link.
+            common = _common_flags("\n".join(_LINK_PARTS.split(line))) if pointers else []
+            if review["blocking"] or common or held.intersection(_index.pointer_names(line)):
                 result["removed"].append(review["text"])
-                flags.update(review["flags"])
+                flags.update(review["flags"], common)
+                for own in pointers:    # The note keeps a line, the one that the gate writes.
+                    if own not in written:
+                        written.add(own)
+                        kept.append((own, ending or "\n"))
                 continue
         kept.append((line, ending))
 
@@ -1109,7 +1181,10 @@ def seal_edit(path, reason: str, actor: str = "claude", root=None, ledger_path=N
     if rel.lower().endswith(".md") and not Path(rel).name.startswith("MEMORY"):
         original = checked.decode("utf-8")
         text = io.StringIO(original, newline=None).read()
-        rv = review_edit(source, text, _ledger.sealed_sha(rel, ledger_path=ledger_path))
+        sealed = _ledger.sealed_sha(rel, ledger_path=ledger_path)
+        # The hook held this edit for the owner, so the owner decides it in both modes.
+        rv = (review_edit(source, text, sealed, strict=True) if held is not None else
+              _review_admitted(source, rel, text, sealed, ledger_path))
         if rv["text"] != text:
             clean = _pp.preserve_format(rv["text"], original).encode("utf-8")
             _write(source, clean, expected=checked)
@@ -1144,6 +1219,8 @@ def seal_edit(path, reason: str, actor: str = "claude", root=None, ledger_path=N
             note = f" · Blocking flags {', '.join(blocking)} cleared by owner approval"
         if out["advisory"]:
             note += f" · Advisory flags {', '.join(out['advisory'])}"
+            if extra is None and MARK_ONLY.keys() & set(out["advisory"]):
+                extra = {"authority": "agent-asserted"}     # digest lists it until the owner reviews it.
     # Only the text that was checked, and that the owner was asked about, gets a link.
     if _bytes_or_missing(source) != checked:
         raise ValueError(f"{rel} changed after the check. Run seal again")
@@ -1192,7 +1269,7 @@ def admit_all_owner(root=None, ledger_path=None, waiting=None) -> list:
     return out
 
 
-def _admissible(pp, owner_word: bool = False, *, path=None, text=None) -> tuple:
+def _admissible(pp, owner_word: bool = False, *, path=None, text=None, strict: bool = False) -> tuple:
     """Apply the shared blocking-flag and session-lifetime checks for admit and second-case merge."""
     policy = _d.portable_policy()
     if policy is not None:
@@ -1204,7 +1281,7 @@ def _admissible(pp, owner_word: bool = False, *, path=None, text=None) -> tuple:
             pp.flags = sorted(set(pp.flags) | set(_d.phi(path, text.replace("\\", "/"))))
     if pp.lifetime == "session":
         return False, "lifetime: session cannot enter the index"
-    blocking = blocking_flags(pp)
+    blocking = blocking_flags(pp, strict=strict)
     if blocking and not owner_word:
         return False, f"blocking flags: {', '.join(blocking)}"
     return True, ""
@@ -1255,7 +1332,8 @@ def collapse_second_case(root=None, ledger_path=None) -> list:
         keys = {_source_key(pp) for _, pp, _, _, _ in items}
         if None in keys or len(keys) < 2:
             continue
-        if any(not _admissible(pp, path=root / p.name, text=t)[0] for p, pp, _, t, _ in items):
+        # digest does not list a second case, so a mark would stay unseen.
+        if any(not _admissible(pp, path=root / p.name, text=t, strict=True)[0] for p, pp, _, t, _ in items):
             continue
         if any(pp.supersedes and not _valid_name(pp.supersedes) for _, pp, _, _, _ in items):
             # Leave the group intact if admit would reject an invalid supersedes name.
