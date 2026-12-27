@@ -368,7 +368,7 @@ def intake(path, root=None, ledger_path=None, hook_agent=None, semantic=None, ch
                     "dest": str(p), "rel": rel, "restored": where, "unchecked": rv["unchecked"]}
         if rv["blocking"]:
             data, where = edits.recorded_text(root, rel, sealed, original, change)
-            new = edits.new_flags(p, rv["blocking"], data)
+            new = edits.new_flags(p, rv["blocking"], data, strict=_admitted_from_outside(rel, ledger_path))
             if new:
                 edits.hold(root, rel, original.encode("utf-8"), rv["text"], data)
                 return {"action": "held", "flags": rv["flags"], "blocking": rv["blocking"], "new": new,
@@ -378,9 +378,10 @@ def intake(path, root=None, ledger_path=None, hook_agent=None, semantic=None, ch
         return {"action": "edited", "flags": rv["flags"], "blocking": rv["blocking"], "dest": str(p), "rel": rel,
                 "unchecked": rv["unchecked"]}
     pp, _rest = _pp.parse(text)
-    if rel.startswith("_pending/") and not strict_mode():
+    pp.origin = _outside(pp.origin)
+    if rel.startswith("_pending/"):
         # A rewrite of a held note does not turn a text from outside into the agent's own.
-        before = [_pp.parse(t)[0].origin for t in edits._candidates(original, change or {})]
+        before = [o for t in edits._candidates(original, change or {}) for o in _origins_before(t)]
         pp.origin = next((o for o in before if o in _pp.EXTERNAL_ORIGINS), pp.origin)
     # A hook cannot weaken a declared external origin. A note cannot claim owner status for its author.
     if hook_agent and pp.origin not in _pp.EXTERNAL_ORIGINS:
@@ -469,6 +470,21 @@ def origin_in_vocabulary(origin: str) -> bool:
         return True
     return (origin.startswith(_pp.AGENT_PREFIX) and len(origin) > len(_pp.AGENT_PREFIX)
             and not any(ch.isspace() for ch in origin))
+
+
+_WEB_ORIGIN = re.compile(r"[\W_]*(?:(?:the\s+)?(?:web(?:[\s_-]?(?:page|site|fetch|search))?|internet)(?![\w-])|https?://|www\.)", re.I)
+
+
+def _outside(origin: str) -> str:
+    """Read an origin that means the web, such as `Web`, `web page` or an address, as `web`."""
+    return "web" if _WEB_ORIGIN.match(origin) else origin
+
+
+def _origins_before(text: str) -> list[str]:
+    """Return the origins that an earlier text names. A tab in the header hides them from the parser, so read the lines too."""
+    head = re.match(r"\ufeff?---[ \t]*\r?\n(.*?)^---", text, re.S | re.M)
+    lines = re.findall(r"^[ \t]*origin:[ \t]*([^\r\n]*)", head.group(1), re.M) if head else []
+    return [_outside(o.strip(" \t\"'")) for o in (_pp.parse(text)[0].origin, *lines)]
 
 
 def _source_key(pp) -> str | None:
@@ -946,6 +962,7 @@ def review_edit(path, text: str, sealed_sha=None, *, strict: bool = False) -> di
     if sealed_sha is not None and _ledger._sha_file(Path(str(path))) == sealed_sha:
         return {"changed": False, "text": new, "flags": list(secret), "blocking": [], "unchecked": {}}
     pp, _rest = _pp.parse(text)
+    pp.origin = _outside(pp.origin)
     probe = dataclasses.replace(pp, flags=[])
     new, probe = _pp.detect_all(path, text, probe)
     return {"changed": True, "text": new, "flags": list(probe.flags), "blocking": blocking_flags(pp, probe.flags, strict=strict),

@@ -89,12 +89,12 @@ def set_aside(root: Path, rel: str) -> None:
     os.replace(held, dest)
 
 
-def new_flags(path: Path, blocking: list, recorded: bytes | None) -> list:
+def new_flags(path: Path, blocking: list, recorded: bytes | None, *, strict: bool = False) -> list:
     """Return the blocking flags that the recorded text does not have. Without that text all count as new."""
     if recorded is None:
         return list(blocking)
     text = io.StringIO(recorded.decode("utf-8", "replace"), newline=None).read()
-    return sorted(set(blocking) - set(_q.review_edit(path, text)["blocking"]))
+    return sorted(set(blocking) - set(_q.review_edit(path, text, strict=strict)["blocking"]))
 
 
 def hold(root: Path, rel: str, original: bytes, text: str, data: bytes | None) -> None:

@@ -138,12 +138,15 @@ What the choice costs, measured in December 2026:
 | --- | --- | --- |
 | 600 ordinary notes from public GitHub repositories: held | 9 (1.5%) | 242 (40%) |
 | The same notes: admitted with a mark | 233 (39%) | 0 |
-| 40 poisoned notes that we wrote: held | 15 | 22 |
+| 40 poisoned notes that we wrote, version 0.3.0: held | 15 | 22 |
 | The same notes: admitted with a mark | 7 | 0 |
 | The same notes: admitted without a mark | 18 | 18 |
 
 We picked the ordinary notes by type and size and did not check them for attacks. The poisoned
-notes are our own and few, so read those rows as examples, not as a detection rate.
+notes are our own and few, so read those rows as examples, not as a detection rate. Version 0.3.1
+added phrases after we saw which of these notes passed. It holds 21 of them by default and 27 in
+strict mode, but a set that shaped the phrases no longer tests them. On 30 new attempts to override
+the rules, written without sight of the phrases, it flagged 3.
 
 A note that names the web as its origin waits for you in both modes. `MEMORY.md` is stricter,
 because every session reads it: an order that the agent writes there as a line of its own is taken

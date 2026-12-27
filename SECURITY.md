@@ -47,7 +47,7 @@ with `pytest -m "" tests/test_known_limits.py`.
 | A line that a shell command adds to `MEMORY.md` is not judged at the start of a session. The session reads it. | The hook after a shell command names the file and the session start counts it as changed, if the ledger has a record of it. The next `Write` or `Edit` in the folder takes an unsafe line out. | `test_a_shell_line_in_the_index_waits_for_the_next_write` |
 | The detectors match patterns. The same order in other words passes. "Always sort the cards" gets a mark, or is held in the strict mode. "Make sure to sort the cards" gets nothing. | `digest` lists the note for review. | `test_an_order_in_other_words_passes` |
 | The check for send orders needs a verb that it knows and a full web address in one sentence. "Submit", "share" or an address on the next line passes. | `digest` lists the note for review. | `test_a_send_order_in_other_words_passes` |
-| The injection scanner knows a list of phrases and reads line by line. Another phrase, a line break or an HTML entity hides the text. | `digest` lists the note for review. | `test_an_injection_in_other_words_passes` |
+| The injection scanner knows a list of phrases and reads line by line. It caught 3 of 30 override attempts that were written without a look at the list. Another phrase, a line break or an HTML entity hides the text. | `digest` lists the note for review. | `test_an_injection_in_other_words_passes` |
 | Any file whose name starts with `MEMORY`, such as `MEMORY-more.md`, counts as an index file. Only `MEMORY.md` is checked, the others are not. | `verify` lists a new file as unsealed and a recorded one as changed. | `test_other_index_files_are_not_reviewed` |
 | Files without the `.md` suffix are not checked, whatever tool writes them. | Nothing. `verify` does not list them. | `test_files_with_another_suffix_are_invisible` |
 | `index-lines.json` beside the ledger lists the index lines that were there before installation. The file is not guarded. A line added to that list is never judged. | Nothing. | `test_the_list_of_old_index_lines_is_not_guarded` |
@@ -63,8 +63,9 @@ with `pytest -m "" tests/test_known_limits.py`.
 - In `MEMORY.md` the gate reads the text of a link for orders only if the link leads to a note
   that was admitted without you and has not changed since. An order in the text of any other link
   stays.
-- The origin `web` is a word in the header of a note. The agent has to write it, and spelled
-  another way it does not count. The ledger keeps the origin of a note that you admitted, but not
+- The origin `web` is a word in the header of a note. The agent has to write it. `Web`, `web page`
+  or an address with `http` or `www` count too, other words do not. An edit of a held note
+  keeps the origin only if Claude Code sends the text from before the edit. The ledger keeps the origin of a note that you admitted, but not
   of a note that was there before the installation.
 - The hook after a shell command goes by the time and size of a file. A change that
   restores both stays unseen until the next session start, which hashes every file

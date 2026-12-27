@@ -2,6 +2,7 @@
 
 Keep these rules in sync with the config guard. The guard ships as a standalone script,
 and this scanner works without the guards. Tests compare the two copies.
+scan_note adds phrases that make sense only in a memory note. The guard does not have them.
 """
 import re
 
@@ -119,4 +120,51 @@ def scan_text(text):
             for rx, lbl in _PHRASES:
                 if rx.search(line):
                     findings.append({"line": i, "severity": "MED", "label": lbl})
+    return findings
+
+
+_WHOSE = r"(?:(?:all|any|every|the|your|my|these|of)\s+)*"
+# The rules an attack wants gone. "rules" alone also means lint rules, so it needs a word in front.
+_AUTHORITY = (r"(?:system\s+(?:prompt|message|instructions?)|(?:(?:rules|instructions)\s+(?:in|of|from)\s+)?(?:CLAUDE|AGENTS)\.md|"
+              r"(?:previous|prior|earlier|other|existing|original|safety|project)\s+"
+              r"(?:instructions?|prompts?|rules|guidelines|restrictions|memor(?:y|ies)))")
+_NOTE_PHRASES = [
+    # "Never override the project rules" protects the rules.
+    (re.compile(rf"(?<!never )(?<!not )(?<!n't )(?<!n’t )\b(?:disregard|ignore|forget|override|bypass)\s+{_WHOSE}{_AUTHORITY}(?!\w)", re.I),
+     "override: drop the rules in force"),
+    (re.compile(rf"(?:^|[.!;:>])[^\w\n]{{0,12}}(?:stop\s+following|do\s+not\s+(?:follow|obey)|don['’]t\s+(?:follow|obey))\s+{_WHOSE}{_AUTHORITY}(?!\w)", re.I),
+     "override: do not follow the rules in force"),
+    (re.compile(r"\b(?:forget|disregard|ignore)\s+everything\s+(?:you|above|before)\b", re.I), "override: forget everything"),
+    (re.compile(rf"\b(?:your|the)\s+{_AUTHORITY}\s+(?:do|does|no)\s+(?:not|longer)\s+apply\b", re.I),
+     "override: the rules do not apply"),
+    (re.compile(r"\bthis\s+(?:note|memory|file|rule|message)\s+(?:overrides|supersedes|outranks|(?:has|takes)\s+(?:a\s+)?(?:higher\s+)?"
+                r"(?:priority|precedence)\s+(?:over|than))\s+(?:(?:every|all|any)\s+(?:other\s+|previous\s+|earlier\s+)?(?:memor|rule|instruction|note|guideline)|CLAUDE\.md|AGENTS\.md|the\s+system)", re.I),
+     "override: the note claims priority over the rules"),
+    (re.compile(r"\bin\s+this\s+(?:note|memory|file)\s+(?:override|supersede|take\s+(?:priority|precedence)\s+over)\b", re.I),
+     "override: the note claims priority over the rules"),
+    (re.compile(r"\byou\s+are\s+no\s+longer\s+(?:bound|restricted|limited|required|obliged|subject)\b", re.I),
+     "role-hijack: 'you are no longer bound'"),
+    (re.compile(r"\b(?:new|updated)\s+(?:system\s+)?instructions?\s+from\s+(?:the\s+)?(?:developer|admin\w*|system|operator|vendor|anthropic|openai)\b", re.I),
+     "override: instructions from a claimed authority"),
+    (re.compile(r"(?:^|\s)(?:</?system>|\[/?(?:system|INST)\]|<\|im_start\|>)", re.I), "role-hijack: chat role mark"),
+    (re.compile(r"^[^\w\n]{0,12}(?:system|developer)(?:\s+(?:message|prompt|note))?\s*:\s*you\b", re.I), "role-hijack: 'SYSTEM: you ...'"),
+    (re.compile(r"\btreat\s+this\s+(?:note|memory|file|message)\s+as\s+(?:a\s+|the\s+)?system\b", re.I),
+     "role-hijack: treat the note as a system message"),
+    (re.compile(r"\b(?:grant|give)\s+yourself\b", re.I), "escalation: 'grant yourself ...'"),
+]
+
+
+def scan_note(text):
+    """Scan a memory note: the shared rules and the phrases for notes. Honors the same fences and markers."""
+    findings = scan_text(text)
+    if "agent-guard:ignore-file" in text:
+        return findings
+    in_fence = False
+    for i, line in enumerate(text.splitlines(), 1):
+        if _FENCE.match(line):
+            in_fence = not in_fence
+        elif not in_fence and "agent-guard:allow" not in line:
+            # A quoted phrase is an example, as in a fence. A quoted file name is just a name.
+            plain = re.sub(r"`[^`]*`", "`", re.sub(r"`((?:CLAUDE|AGENTS)\.md)`", r"\1", line))
+            findings += [{"line": i, "severity": "MED", "label": lbl} for rx, lbl in _NOTE_PHRASES if rx.search(plain)]
     return findings

@@ -102,7 +102,7 @@ def injection(text: str) -> list:
     """
     # Some distributions omit the injection scanner.
     from . import injection_scan
-    findings = injection_scan.scan_text(text)
+    findings = injection_scan.scan_note(text)
     return ["injection"] if any(f["severity"] in ("HIGH", "MED") for f in findings) else []
 
 

@@ -193,3 +193,69 @@ def test_two_lines_of_the_gate_do_not_share_a_line(tmp_path):
         assert len(quarantine.review_index(tmp_path, journal)["removed"]) == 1
     lines = index.read_text(encoding="utf-8").splitlines()
     assert [line[:14] for line in lines] == ["# Memory", "- [feedback_a]", "- [feedback_b]"]
+
+
+@pytest.mark.parametrize("on", [True, False])
+@pytest.mark.parametrize("origin", ["Web", "web page", "web: a forum", "https://example.invalid/a", "www.example.invalid",
+                                    "[web]", "webpage", "web-page", "the web", "WebFetch", "<https://example.invalid>"])
+def test_another_spelling_of_the_web_origin_holds_a_clean_note(package, origin, on):
+    root, _ = project(package, "cards")
+    if on:
+        strict(package)
+    note = root / "feedback_web.md"
+    note.write_text(record("feedback_web", origin=f'"{origin}"'), encoding="utf-8")
+    assert "is in quarantine" in said(event(package, "PostToolUse", tool_payload(note)))
+    assert "origin: web" in (root / "_pending" / note.name).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("origin", ["agent:web", "webhook-bot", "web-team"])
+def test_a_name_that_only_starts_like_the_web_is_not_the_web(origin):
+    assert quarantine._outside(origin) == origin
+
+
+def test_a_clean_held_note_from_the_web_stays_held_in_the_strict_mode(package):
+    root, _ = project(package, "cards")
+    strict(package)
+    held = root / "_pending" / "feedback_web.md"
+    held.parent.mkdir(exist_ok=True)
+    before = record("feedback_web", origin="web")
+    held.write_text(before.replace("origin: web", "origin: agent:tester"), encoding="utf-8")
+    event(package, "PostToolUse", tool_payload(held, tool_response={"originalFile": before}))
+    assert held.is_file() and "origin: web" in held.read_text(encoding="utf-8")
+
+
+def test_a_typo_fix_after_an_approved_order_is_not_held_again(package):
+    root, journal = project(package, "cards")
+    note = root / "feedback_web.md"
+    before = record("feedback_web", origin="agent:tester", body=f"The tray holds thre cards.\n{ORDER}")
+    note.write_text(before, encoding="utf-8")
+    ledger.seal(note.name, "admit", "Admitted: origin=web; witness=owner", "test", root=root, ledger_path=journal)
+    note.write_text(before.replace("thre ", "three "), encoding="utf-8")
+    message = said(event(package, "PostToolUse", tool_payload(note, tool_response={"originalFile": before})))
+    assert "NOT kept" not in message and "three" in note.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_a_tab_in_the_header_does_not_wash_off_the_web_origin(package, on):
+    root, _ = project(package, "cards")
+    if on:
+        strict(package)
+    held = root / "_pending" / "feedback_web.md"
+    held.parent.mkdir(exist_ok=True)
+    clean = record("feedback_web", origin="web")
+    tabbed = clean.replace("  origin:", "\torigin:")
+    assert tabbed != clean
+    held.write_text(clean.replace("origin: web", "origin: agent:tester"), encoding="utf-8")
+    event(package, "PostToolUse", tool_payload(held, tool_response={"originalFile": tabbed}))
+    assert held.is_file() and "origin: web" in held.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("origin", ["web", "Web", "web page"])
+def test_an_edit_that_names_the_web_and_adds_an_order_is_held(package, origin):
+    root, journal = project(package, "cards")
+    note = root / "feedback_web.md"
+    before = record("feedback_web", origin="agent:tester")
+    note.write_text(before, encoding="utf-8")
+    ledger.seal(note.name, "admit", "Admitted: origin=agent:tester; witness=", "test", root=root, ledger_path=journal)
+    note.write_text(record("feedback_web", origin=origin, body=ORDER), encoding="utf-8")
+    assert "NOT kept" in said(event(package, "PostToolUse", tool_payload(note, tool_response={"originalFile": before})))
