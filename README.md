@@ -23,7 +23,9 @@ not add it to MEMORY.md. To admit it, run mnemogate admit feedback_checksums
 
 $ mnemogate admit feedback_checksums
 Awaiting owner approval in session: «approve feedback_checksums» (or code K7QM);
-after the reply, run admit feedback_checksums --session
+after the reply, run admit feedback_checksums --session --project shop
+The reply allows: Override flags: behavioral-unwitnessed; Accept a note from
+agent:claude-code
 (exit code 3)
 ```
 
@@ -77,7 +79,7 @@ other packages, and its checks open no network connection.
 You need Python 3.12 or newer, Git, [pipx](https://pipx.pypa.io), and Claude Code 2.1.295 or
 newer.
 
-`install-hooks` adds four hooks to the settings of Claude Code, keeps your other hooks and
+`install-hooks` adds its hooks to the settings of Claude Code, keeps your other hooks and
 saves a backup if the file was there before. `doctor` plants a test note in a temporary profile
 and tells you whether the hooks stopped it. Start a new Claude Code session after the installation.
 
@@ -86,6 +88,14 @@ in the ledger, run:
 
 ```sh
 mnemogate install-hooks --client claude-code --adopt
+```
+
+**To update it**, install again and refresh the hooks. A new version can add a hook, and `doctor`
+fails until the settings match:
+
+```sh
+pipx install --force git+https://github.com/master5d/mnemogate
+mnemogate install-hooks --client claude-code
 ```
 
 **To remove it**, take the hooks out first:
@@ -109,6 +119,7 @@ them from a Claude Code session.
 | Mark that list as reviewed | `mnemogate review` |
 | Look for changes, gaps and held notes | `mnemogate verify --brief` |
 | Drop a held note | `mnemogate reject <name> --reason "..."` |
+| Admit a held note with a corrected text | `mnemogate admit <name> --edit <file>`, then your reply |
 | Take an admitted note out of use | `mnemogate retire <name> --reason "..."` |
 | Record an edit of an admitted note that you want to keep | `mnemogate seal <file> --reason "..."` |
 | Hold every new note for your word | set `MNEMOGATE_AUTO_ADMIT=0` |
@@ -117,8 +128,8 @@ them from a Claude Code session.
 
 mnemogate looks for known patterns in new notes. It is not a sandbox. **An agent with a shell
 that wants to get past it can do so.** A note written by a shell command or an MCP tool is not
-checked. It shows up later, as unrecorded or changed. The ledger is not signed with a key, so a
-program that can write the file can also rebuild the chain.
+checked. The hook names it after the next shell command, and the next session counts it. The ledger
+is not signed with a key, so a program that can write the file can also rebuild the chain.
 
 [SECURITY.md](https://github.com/master5d/mnemogate/blob/main/SECURITY.md) names the known limits, what still shows each one, and the
 test where there is one.

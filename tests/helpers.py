@@ -21,7 +21,7 @@ SHIPPED = (
     "__init__.py", "__main__.py", "names.py", "cli.py", "paths.py", "settings.py", "projects.py",
     "client_settings.py", "claude_code.py", "doctor.py",
     "passport.py", "ledger.py", "quarantine.py", "detectors.py", "session_ok.py",
-    "index.py", "revert.py", "edits.py", "injection_scan.py", "store_guard.py", "lexicon_ru.py",
+    "index.py", "revert.py", "edits.py", "injection_scan.py", "store_guard.py", "shell_watch.py", "lexicon_ru.py",
     "viral-persona.yaml", "FORMAT.md",
 )
 

@@ -1,6 +1,6 @@
 """Command line. Gate writes to memory and review admitted records.
 
-check    — PostToolUse Write|Edit: quarantine new memory records
+check    — PostToolUse Write|Edit: quarantine new memory records; Bash|PowerShell: name unrecorded changes
 verify   — SessionStart: check the chain, unlinked edits, missing records, quarantine, and index size
 admit    — admit records (--all-owner | <name> | --batch). Overrides need owner approval in session.
 review   — mark agent-asserted and auto admissions reviewed after owner approval in session
@@ -64,6 +64,14 @@ def _file_from_event(raw: str):
     return ti.get("file_path") or ti.get("path")
 
 
+def _shell_event(raw: str) -> bool:
+    try:
+        payload = json.loads(raw or "{}")
+    except json.JSONDecodeError:
+        return False
+    return isinstance(payload, dict) and payload.get("tool_name") in ("Bash", "PowerShell")
+
+
 def _hook_agent(raw: str):
     try:
         payload = json.loads(raw or "{}")
@@ -72,11 +80,12 @@ def _hook_agent(raw: str):
     return payload.get("agent_type") or payload.get("agent_id") or None
 
 
-def _emit(message: str) -> None:
+def _emit(message: str, event=None) -> None:
     """Emit one JSON line on stdout so the harness sees the message on a successful hook exit."""
     print(json.dumps({
         "systemMessage": message,
-        "hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": message},
+        "hookSpecificOutput": {"hookEventName": event if event == "PostToolUseFailure" else "PostToolUse",
+                               "additionalContext": message},
     }, ensure_ascii=False))
 
 
@@ -91,6 +100,11 @@ def _read_stdin() -> str:
 def cmd_check(args) -> int:
     try:
         raw = _read_stdin()
+        if _shell_event(raw):
+            from . import claude_code
+
+            claude_code.after_shell(json.loads(raw))
+            return 0
         path = _file_from_event(raw)
         if not path or not os.path.exists(path):
             return 0
@@ -101,19 +115,31 @@ def cmd_check(args) -> int:
             if root is not None:
                 _set_project(args, root, projects.ledger_of(root))
                 path = str(Path(path).resolve())
-        if Path(path).suffix.lower() != ".md" or Path(path).name.startswith("MEMORY"):
+        if Path(path).suffix.lower() != ".md":
             return 0
         if not Path(path).resolve().is_relative_to(ledger._root(args.root).resolve()):
+            return 0
+        from . import claude_code
+
+        if Path(path).name.startswith("MEMORY"):
+            claude_code.remember_write(path)
             return 0
         semantic = quarantine.semantic_before_lock(path, args.root, args.ledger)
         with ledger.exclusive(args.ledger):
             message = _check_write(path, args.root, args.ledger, _hook_agent(raw), semantic=semantic,
                                    change=edits.change_of(json.loads(raw)))
+            if os.path.exists(path):
+                claude_code.remember_write(path)
         if message:
             _emit(message)
     except Exception as exc:  # Keep the session running if the hook fails.
         _emit(f"{NAME}: check failed ({type(exc).__name__}: {exc})")
     return 0
+
+
+def _shell_path(path):
+    """Quote a path for the shell that the reader most likely has: cmd and PowerShell both take double quotes."""
+    return f'"{path}"' if os.name == "nt" else shlex.quote(path)
 
 
 def _project_option(key):
@@ -451,6 +477,16 @@ def _dupes_ack(args) -> int:
 
 
 def cmd_admit(args) -> int:
+    edited = None
+    if getattr(args, "edit", None) is not None:
+        if not args.name or args.batch or args.all_owner or args.witness or getattr(args, "passkey", None):
+            print("admit --edit: give one name, without --batch, --all-owner, --witness or --passkey", file=sys.stderr)
+            return 2
+        try:
+            edited = Path(args.edit).read_bytes()
+        except OSError as exc:
+            print(f"admit --edit: could not read the corrected text ({type(exc).__name__}): {args.edit}", file=sys.stderr)
+            return 2
     if args.batch:
         rows = quarantine.batch(root=args.root)
         print("quarantine is empty" if not rows else "\n".join(
@@ -481,12 +517,20 @@ def cmd_admit(args) -> int:
     sess = {}
     confirmer = _session_confirmer(sess, getattr(args, "project_key", None))
     r = quarantine.admit(args.name, root=args.root, ledger_path=args.ledger,
-                          witness=witness, owner_word=owner_word, confirm=confirmer)
+                          witness=witness, owner_word=owner_word, confirm=confirmer, edited=edited)
     if r["admitted"] and sess.get("used"):
         session_ok.consume(args.name, sess["used"])
     if not r["admitted"] and sess.get("pending"):
+        key = getattr(args, "project_key", None)
         print(f"Awaiting owner approval in session: {_reply_hint(sess, args.name)}; "
-              f"after the reply, run admit {args.name} --session")
+              f"after the reply, run admit {args.name} --session{_project_option(key)}"
+              + (f" --edit {_shell_path(args.edit)}" if edited is not None else ""))
+        if r.get("reasons"):
+            print(f"The reply allows: {'; '.join(r['reasons'])}")
+        if edited is not None:
+            print(f"Show the owner the corrected text first. Its flags: {', '.join(r.get('flags', [])) or 'none'}")
+            if quarantine.optional_installed("dupes"):
+                print("NOT CHECKED: whether another note already says what the corrected text says")
         return 3
     print(f"Admitted: {args.name} ({r.get('authority', '')})" if r["admitted"] else f"Refused: {r['reason']}")
     return 0 if r["admitted"] else 1
@@ -1411,6 +1455,8 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("name", nargs="?", help="name of the held note")
     a.add_argument("--all-owner", action="store_true", help="admit the held owner notes that need no reply")
     a.add_argument("--batch", action="store_true", help="list the held notes and admit nothing")
+    a.add_argument("--edit", metavar="FILE", default=None,
+                   help="admit the corrected text in FILE instead of the held one. The owner always has to reply")
     a.add_argument("--witness", default="", help="what confirms a note of another origin. The owner still has to reply")
     if _reports_part("passkey"):
         a.add_argument("--passkey", default=None,

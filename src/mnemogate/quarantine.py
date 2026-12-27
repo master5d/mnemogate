@@ -510,10 +510,10 @@ def needs_owner(pp, witness: str = "", owner_word: bool = False, authority: str 
         reasons.append(f"Console witness for origin {pp.origin}: «{witness[:80]}»")
     blocking = blocking_flags(pp)
     if blocking and owner_word:
-        reasons.append(f"Override flags {blocking}")
+        reasons.append(f"Override flags: {', '.join(blocking)}")
     # Check owner_word directly. The CLI can populate witness even when the owner is asked to approve.
     if not _pp.is_owner(pp) and owner_word:
-        reasons.append(f"Origin {pp.origin}")
+        reasons.append(f"Accept a note from {pp.origin}")
     if pp.supersedes and (owner_word or _pp.is_owner(pp)):
         reasons.append(f"supersedes {pp.supersedes}")
     return reasons
@@ -578,9 +578,38 @@ def _rollback_admission(root, src, original, dest, before, ledger_path, ledger_s
     return errors
 
 
+def _corrected(name: str, path: Path, held: str, edited: bytes) -> tuple:
+    """Return (text, reasons) of a correction.
+
+    The held note says where the text came from. The file says what it replaces. The shorter lifetime wins.
+    The duplicate checks read notes on disk, not this text, so a duplicate flag of the held note stays.
+    """
+    text = io.StringIO(edited.decode("utf-8-sig"), newline=None).read()
+    # A second note with the same name is held as name__2 and keeps its own header.
+    if _field(text, "name") not in (name, _field(held, "name")):
+        raise ValueError(f"The corrected text needs a header with name: {name}")
+    old, new = _pp.parse(held)[0], _pp.parse(text)[0]
+    lifetimes = ("session", "quarter")
+    declared = [old.lifetime, new.lifetime, (_field(text, "lifetime") or "").strip().lower()]
+    pp = dataclasses.replace(
+        old, flags=[], supersedes=new.supersedes or _declared_supersedes(text),
+        lifetime=next((life for life in lifetimes if life in declared), old.lifetime))
+    text, pp = _pp.detect_all(path, text, pp)
+    _announce_unchecked(pp.unchecked)
+    if len(_field(text, "description")) > DESC_MAX and "long-description" not in pp.flags:
+        pp.flags.append("long-description")
+    pp.flags += [flag for flag in old.flags if flag in _RECOMPUTED_FLAGS and flag not in pp.flags]
+    reasons = ["Admit a corrected text"]
+    dropped = old.supersedes or _declared_supersedes(held)
+    if dropped and dropped != pp.supersedes:
+        reasons.append(f"The note no longer replaces {dropped}")
+    return _pp.render(text, pp), reasons
+
+
 def admit(name: str, root=None, ledger_path=None, witness="", owner_word: bool = False,
-          confirm=None, authority: str = "", auto: bool = False) -> dict:
+          confirm=None, authority: str = "", auto: bool = False, edited: bytes | None = None) -> dict:
     """Admit a note from quarantine.
+    With `edited`, admit this corrected text instead. The detectors read it and the owner always has to approve it.
     `confirm(summary) -> {"ok", "reason", "confirm_msg", "confirm_req"}` supplies level B approval.
     If no channel is available, deny level B admission. The caller can pass an authority such as second-case.
     """
@@ -597,6 +626,13 @@ def admit(name: str, root=None, ledger_path=None, witness="", owner_word: bool =
                 "index_line": ""}
     original = src.read_bytes()
     text = io.StringIO(original.decode("utf-8"), newline=None).read()
+    corrected = []
+    if edited is not None:
+        try:
+            text, corrected = _corrected(name, dest, text, edited)
+        except ValueError as exc:
+            reason = "The corrected text is not UTF-8" if isinstance(exc, UnicodeDecodeError) else str(exc)
+            return {"admitted": False, "reason": reason, "index_line": ""}
     pp, rest = _pp.parse(text)
     if pp.supersedes and not _valid_name(pp.supersedes):
         # Only the owner can replace an admitted note. Validate the untrusted target name so it
@@ -646,6 +682,7 @@ def admit(name: str, root=None, ledger_path=None, witness="", owner_word: bool =
     reasons = [] if auto else needs_owner(pp, witness=witness, owner_word=owner_word, authority=authority)
     if wants_hot:
         reasons.append("Place note in the hot index")
+    reasons += corrected
     if retired and not auto:
         # Restoring a retired note always requires owner approval.
         reasons.append(f"Restore retired note {name} (retire)")
@@ -657,13 +694,17 @@ def admit(name: str, root=None, ledger_path=None, witness="", owner_word: bool =
                     "reason": f"Owner confirmation outside the agent is required ({'; '.join(reasons)})"}
         c = confirm({"action": "admit", "name": name, "origin": pp.origin, "flags": pp.flags,
                      "supersedes": pp.supersedes, "reasons": reasons,
-                     "bind": hashlib.sha256(original).hexdigest(),  # A later edit needs a new reply.
+                     # A later edit of the held note or of its correction needs a new reply.
+                     "bind": hashlib.sha256(original).hexdigest() + (
+                         "" if edited is None else "\n" + hashlib.sha256(text.encode("utf-8")).hexdigest()),
                      "head": _head(text, pp.flags)})
         if not c.get("ok"):
-            return {"admitted": False, "index_line": "",
+            return {"admitted": False, "index_line": "", "flags": list(pp.flags), "reasons": reasons,
                     "reason": f"Owner confirmation: {c.get('reason') or 'none'}"}
         extra = {"authority": c.get("authority") or "owner-confirmed", "confirm_msg": c.get("confirm_msg"),
                  "confirm_req": c.get("confirm_req")}
+        if edited is not None and extra["authority"] not in _ledger.OWNER_WORD:
+            return {"admitted": False, "index_line": "", "reason": "A corrected text requires owner approval"}
         if wants_hot and extra["authority"] not in _ledger.OWNER_WORD:
             return {"admitted": False, "index_line": "", "reason": "Hot placement requires owner approval"}
     if auto:
@@ -726,7 +767,9 @@ def admit(name: str, root=None, ledger_path=None, witness="", owner_word: bool =
             _write(old, _pp.preserve_format(obody.rstrip("\n") + f"\n\nReplaced by [[{name}]].\n", old_format))
             _ledger.seal(old.name, "update", f"Replaced by note {name}", names.NAME,
                          root=root, ledger_path=ledger_path, extra=extra)
-        _ledger.seal(dest.name, "admit", f"Admitted: origin={pp.origin}; witness={pp.witness}", names.NAME,
+        correction = ("" if edited is None else "; corrected text approved by the owner, held text sha256="
+                      + hashlib.sha256(original).hexdigest())
+        _ledger.seal(dest.name, "admit", f"Admitted: origin={pp.origin}; witness={pp.witness}{correction}", names.NAME,
                      root=root, ledger_path=ledger_path, extra=extra)
         os.remove(src)
     except Exception as exc:

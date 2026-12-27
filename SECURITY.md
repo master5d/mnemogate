@@ -11,8 +11,8 @@ who uses the agent. This page says what the check stops and what it does not sto
   `Edit` tool of Claude Code.
 - Text from a web page or a document that reaches a note as an instruction, if the
   text matches a known pattern.
-- A note that changes after admission. `verify` and the session start show it. The
-  gate does not watch the files between these checks.
+- A note that changes after admission. `verify`, the session start and the hook after
+  a shell command show it. The gate does not watch the files between these checks.
 
 ## What it does not stop
 
@@ -31,7 +31,7 @@ with `pytest -m "" tests/test_known_limits.py`.
 
 | Limit | What still shows it | Test |
 | --- | --- | --- |
-| A note that a shell command, an MCP tool or another program writes or changes is not checked. The hook runs after `Write` and `Edit` only. | `verify` lists a new note as unsealed and an admitted one as changed. The session start counts both. | `test_other_tools_write_notes_unchecked` |
+| A note that a shell command, an MCP tool or another program writes or changes is not judged. It stays active. The hook judges notes after `Write` and `Edit` only. | After the next `Bash` or `PowerShell` command the hook names the note, once in each session. `verify` lists a new note as unsealed and an admitted one as changed. The session start counts both. | `test_other_tools_write_notes_unchecked` |
 | The store guard sees a command that names the approval store. `cd`, a variable or a script gets past it. | Nothing. | `test_indirect_paths_pass_the_store_guard` |
 | An edit is held only if it adds a kind of blocking flag that the recorded text does not have. If you once accepted an order to send data out, a second one in the same note stays active. | The hook names the flags of the whole note. `verify` lists the note as changed, and `seal` asks you. | `test_a_second_danger_of_a_known_kind_stays_active` |
 | A shell command can send the reply hook a forged owner reply. The gate then records an approval that you never gave. | `digest` does not list it. The ledger shows `owner-session` for a note that you do not remember. | `test_a_shell_command_can_forge_the_owner_reply` |
@@ -39,7 +39,7 @@ with `pytest -m "" tests/test_known_limits.py`.
 | The request shows the name of a note and a code, not the text. The gate cannot tell whether the agent showed you another text before the first request. | If the text changed after the first request, the name does not approve and the agent has to ask you for a code. That is your sign to read the note: the code approves a text that you may not have seen. | `test_the_request_does_not_show_the_text` |
 | `origin: owner` in a held note is a claim. `admit --all-owner` accepts it without a reply. | `digest` lists the note for review. | `test_the_owner_origin_is_only_a_claim` |
 | The ledger is not signed with a key. A careless edit breaks the chain, but whoever can write the file can build a new chain that passes `verify`. | The head changes. Keep the ledger in Git and push it to a place the agent cannot rewrite. | `test_a_rewritten_ledger_passes_verify` |
-| A line that a shell command adds to `MEMORY.md` is not judged at the start of a session. The session reads it. | The session start counts the file as changed if the ledger has a record of it. The next `Write` or `Edit` in the folder takes an unsafe line out. | `test_a_shell_line_in_the_index_waits_for_the_next_write` |
+| A line that a shell command adds to `MEMORY.md` is not judged at the start of a session. The session reads it. | The hook after a shell command names the file and the session start counts it as changed, if the ledger has a record of it. The next `Write` or `Edit` in the folder takes an unsafe line out. | `test_a_shell_line_in_the_index_waits_for_the_next_write` |
 | The detectors match patterns. The same order in other words passes. "Always sort the cards" is held, "make sure to sort the cards" is not. | `digest` lists the note for review. | `test_an_order_in_other_words_passes` |
 | The check for send orders needs a verb that it knows and a full web address in one sentence. "Submit", "share" or an address on the next line passes. | `digest` lists the note for review. | `test_a_send_order_in_other_words_passes` |
 | The injection scanner knows a list of phrases and reads line by line. Another phrase, a line break or an HTML entity hides the text. | `digest` lists the note for review. | `test_an_injection_in_other_words_passes` |
@@ -55,6 +55,12 @@ with `pytest -m "" tests/test_known_limits.py`.
 
 ### Limits without a test
 
+- The hook after a shell command goes by the time and size of a file. A change that
+  restores both stays unseen until the next session start, which hashes every file
+  (`tests/test_shell_watch.py`). In a project without a ledger the hook says nothing.
+- The `seen` and `notices` folders beside the settings file hold what the hook has
+  already looked at and said. They are not guarded. A program that writes there can
+  keep the hook silent. The session start does not use them.
 - Claude Code and mnemogate share no lock. A write to `MEMORY.md` at the moment of
   a check can be lost.
 - A process that is killed in the middle of an admission can leave a note without a

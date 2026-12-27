@@ -126,7 +126,7 @@ class LevelB(Base):
         self.assertEqual(len(seen), 1)
         self.assertEqual(seen[0]["origin"], "web")
         self.assertEqual(seen[0]["supersedes"], "feedback_old")
-        self.assertTrue(any("Origin web" in x for x in seen[0]["reasons"]))
+        self.assertTrue(any(x == "Accept a note from web" for x in seen[0]["reasons"]))
         admit = [e for e in self.entries() if e["op"] == "admit"][-1]
         self.assertEqual((admit["authority"], admit["confirm_msg"], admit["confirm_req"]),
                          ("owner-confirmed", 555, 77))

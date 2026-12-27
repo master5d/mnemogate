@@ -13,7 +13,9 @@ from .settings import SettingsError, publish_new
 
 def handlers(python: str) -> dict:
     events = (
-        ("PostToolUse", "Write|Edit", "post-tool-use"),
+        ("PostToolUse", "Write|Edit|Bash|PowerShell", "post-tool-use"),
+        # A command with a non-zero exit code can still have written a note.
+        ("PostToolUseFailure", "Bash|PowerShell", "post-tool-use"),
         ("SessionStart", None, "session-start"),
         ("UserPromptSubmit", None, "user-prompt-submit"),
         ("PreToolUse", "Bash|PowerShell|Write|Edit", "pre-tool-use"),

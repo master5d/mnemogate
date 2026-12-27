@@ -336,7 +336,7 @@ def test_adoption_continues_after_project_failure(package):
     assert result.returncode == 1 and b"a-broken" in result.stderr
     assert broken_ledger.read_bytes() == b"broken\n"
     assert good_ledger.is_file()
-    assert len(json.loads((package.client / "settings.json").read_bytes())["hooks"]) == 4
+    assert len(json.loads((package.client / "settings.json").read_bytes())["hooks"]) == 5
 
 
 def test_configured_memory_uses_its_own_ledger(package):

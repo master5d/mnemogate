@@ -42,7 +42,8 @@ def sandbox(tmp_path, monkeypatch):
 def test_handlers(client_settings):
     python = "my Python é/python"
     specs = [
-        ("PostToolUse", "Write|Edit", "post-tool-use"),
+        ("PostToolUse", "Write|Edit|Bash|PowerShell", "post-tool-use"),
+        ("PostToolUseFailure", "Bash|PowerShell", "post-tool-use"),
         ("SessionStart", None, "session-start"),
         ("UserPromptSubmit", None, "user-prompt-submit"),
         ("PreToolUse", "Bash|PowerShell|Write|Edit", "pre-tool-use"),
@@ -197,7 +198,7 @@ def test_install_and_uninstall_cli(tmp_path):
     assert not (package.settings.parent / "approvals").exists()
     installed = client.read_bytes()
     hooks = json.loads(installed)["hooks"]
-    assert len(hooks) == 4
+    assert len(hooks) == 5
     assert hooks["PreToolUse"][0]["hooks"][0]["command"] == sys.executable
     assert "unchanged" in package.cli(*install)
     assert list(client.parent.iterdir()) == [client]

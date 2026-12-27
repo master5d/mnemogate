@@ -387,6 +387,10 @@ def _probe(ready, env, home):
     def event_probe(event, handler):
         if event == "PostToolUse":
             return post_probe(handler)
+        if event == "PostToolUseFailure":
+            out, err = hook(event, {"tool_name": "Bash", "tool_input": {"command": "false"}, "error": "Exit code 1"})
+            _require(not err, "PostToolUseFailure wrote an error to stderr.")
+            return "Looked at the notes after a failed command."
         if event == "SessionStart":
             out, err = hook(event, {"source": "startup"})
             _require(not err and len(out.strip().splitlines()) == 1, "Expected one startup line and no errors.")
@@ -402,7 +406,7 @@ def _probe(ready, env, home):
         _require(not err, "The unrelated command produced a guard error.")
         return "Blocked the store reference and allowed ls."
 
-    for event in ("SessionStart", "PostToolUse", "UserPromptSubmit", "PreToolUse"):
+    for event in ("SessionStart", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "PreToolUse"):
         if event not in ready:
             continue
         handler = ready[event]

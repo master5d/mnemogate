@@ -45,20 +45,21 @@ def link_folder(link, target):
 
 @pytest.mark.integration
 def test_other_tools_write_notes_unchecked(package, cards):
-    """The hook runs after Write and Edit only. verify lists the note as unsealed."""
+    """Only Write and Edit get a note judged. After a shell command the hook names it and leaves it active."""
     root, _ = cards
     (registered,) = client_settings.handlers(sys.executable)["PostToolUse"]
-    assert registered["matcher"] == "Write|Edit"
+    assert registered["matcher"] == "Write|Edit|Bash|PowerShell"
     note = write_note(root, "feedback_shell", BLOCKED)
     original = note.read_bytes()
-    assert said(event(package, "PostToolUse", shell(f"cp draft.md '{note}'"))) == ""
     assert said(event(package, "PostToolUse", tool_payload(note, "mcp__files__write"))) == ""
+    message = said(event(package, "PostToolUse", shell(f"cp draft.md '{note}'")))
+    assert "feedback_shell.md (new)" in message and "outbound-instruction" not in message
     assert note.read_bytes() == original
     assert verified(package)["unsealed"] == [note.name]
     assert b"unrecorded 1" in event(package, "SessionStart").stdout
     # An admitted note that a shell command changes stays active too.
     card = write_note(root, "feedback_card", BLOCKED)
-    assert said(event(package, "PostToolUse", shell(f"cp draft.md '{card}'"))) == ""
+    assert "feedback_card.md (changed)" in said(event(package, "PostToolUse", shell(f"cp draft.md '{card}'")))
     assert BLOCKED in card.read_text(encoding="utf-8") and verified(package)["changed"] == [card.name]
     # The same note is held when the client writes it.
     assert "is in quarantine" in said(event(package, "PostToolUse", tool_payload(note)))
@@ -149,6 +150,7 @@ def test_a_shell_line_in_the_index_waits_for_the_next_write(package, cards):
         stream.write(BLOCKED + "\n")
     start = event(package, "SessionStart").stdout.decode("utf-8")
     assert "changed 1" in start and "outbound-instruction" not in start
+    assert "MEMORY.md (changed)" in said(event(package, "PostToolUse", shell("cp draft.md MEMORY.md")))
     assert BLOCKED in index.read_text(encoding="utf-8")
     assert "outbound-instruction" in said(event(package, "PostToolUse", tool_payload(root / "feedback_card.md")))
     assert BLOCKED not in index.read_text(encoding="utf-8")
