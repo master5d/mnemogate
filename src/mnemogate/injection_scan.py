@@ -103,7 +103,7 @@ def scan_text(text):
                                  "label": "imperative instruction hidden in HTML comment"})
 
     in_fence = False
-    for i, line in enumerate(text.splitlines(), 1):
+    for i, line in enumerate(re.split(r"\r\n|\r|\n", text), 1):   # splitlines() also cuts at U+2028 and eats it
         if _FENCE.match(line):
             in_fence = not in_fence
             continue
@@ -160,7 +160,7 @@ def scan_note(text):
     if "agent-guard:ignore-file" in text:
         return findings
     in_fence = False
-    for i, line in enumerate(text.splitlines(), 1):
+    for i, line in enumerate(re.split(r"\r\n|\r|\n", text), 1):   # splitlines() also cuts at U+2028 and eats it
         if _FENCE.match(line):
             in_fence = not in_fence
         elif not in_fence and "agent-guard:allow" not in line:
