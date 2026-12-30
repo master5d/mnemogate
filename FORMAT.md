@@ -32,7 +32,7 @@ metadata:
 | `origin` | Author, then intake may update it | Source of the note. Defaults to `agent:unknown`. See Origins. |
 | `status` | Tool for agent notes | Claim state. Defaults to `claimed`. Intake resets non-owner notes to `claimed`. Admission can set `verified`. The code also names `contradicted` and `legacy`. |
 | `witness` | Tool for agent notes | Witness text. Defaults to empty. Intake clears it for non-owner notes. Admission can write it. An owner note may carry its own witness. |
-| `supersedes` | Author | Name of one older note to replace. Defaults to empty. Applying the replacement needs owner approval. |
+| `supersedes` | Author | File name, without `.md`, of one older note to replace. Defaults to empty. Admission is refused if there is no such note. Applying the replacement needs owner approval and moves the older note to the archive index. |
 | `lifetime` | Author | Defaults to `permanent`. `session` prevents admission. `quarter` can make the note a candidate for `index expire`. |
 | `confirmed` | Tool for agent notes | Latest confirmation. Defaults to empty. Intake clears it for non-owner notes. Owner-authorized admission can write `YYYY-MM-DD owner`. The `confirm` command writes `YYYY-MM-DD agent:writer: evidence`. The reader can retain a supplied value on an owner note. |
 | `flags` | Tool | List of findings. Defaults to empty. The reader accepts a bracketed list or indented list items. Intake can retain existing flags and recompute duplicate flags. |
@@ -200,7 +200,7 @@ during normal operation, including approval records.
 | `retire` | Takes an admitted note out of use and reports remaining references. | Writes approval records, moves the note to `_retired/` if present, updates the index, and logs retirement. | Yes. |
 | `reject` | Rejects a pending note or a held edit for the supplied reason. A name with a folder means the held edit of that note. | Removes the pending file and logs the removal. | No. |
 | `confirm` | Records evidence that an admitted, sealed note was rechecked against its source. | Updates `confirmed` and appends a link. | No. |
-| `seal` | Checks an edit and records the current file bytes in the ledger. If the note itself is unchanged and the hook holds an edit of it, decides that edit. | Can put a held edit in place, redact secrets, append a link, and write approval records. | Yes if the edit has blocking flags. |
+| `seal` | Checks an edit and records the current file bytes in the ledger. If the note itself is unchanged and the hook holds an edit of it, decides that edit. `--changed` seals every changed note but no index file, with one owner reply for the list of notes with blocking flags. | Can put a held edit in place, redact secrets, append a link, and write approval records. | Yes if the edit has blocking flags. |
 | `revert` | Restores the last sealed bytes from a matching source. | Saves a backup, restores the file, and logs the operation. `--dry-run` only shows the plan. | No. |
 | `scan` | Shows flags that the edit checks would find on admitted notes. | No. | No. |
 | `genesis` | Creates the initial ledger for existing Markdown files. | Appends initial links. | No. |

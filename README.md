@@ -167,6 +167,7 @@ them from a Claude Code session.
 | Admit a held note with a corrected text | `mnemogate admit <name> --edit <file>`, then your reply |
 | Take an admitted note out of use | `mnemogate retire <name> --reason "..."` |
 | Record an edit of an admitted note that you want to keep | `mnemogate seal <file> --reason "..."` |
+| Record all edited notes, with one reply for the flagged ones | `mnemogate seal --changed --reason "..."` |
 | Hold orders without a source and personal identifiers | set `"strict": true`, see [strict mode](#strict-mode) |
 | Hold every new note for your word | set `MNEMOGATE_AUTO_ADMIT=0` |
 

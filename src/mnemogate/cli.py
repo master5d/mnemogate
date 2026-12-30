@@ -853,6 +853,12 @@ def cmd_probe(args) -> int:
 def cmd_seal(args) -> int:
     # seal can refuse explicitly with one stdout line and exit 2.
     # Blocking flags require owner approval. Advisory flags are printed and the edit is linked.
+    changed = getattr(args, "changed", False)
+    if changed == (args.path is not None):
+        print("seal: name one note, or use --changed for every changed note")
+        return 2
+    if changed:
+        return _seal_changed(args)
     sess = {}
     try:
         r = quarantine.seal_edit(args.path, args.reason, actor=args.actor, root=args.root, ledger_path=args.ledger,
@@ -882,6 +888,28 @@ def cmd_seal(args) -> int:
         tail += f" · advisory flags: {', '.join(r['advisory'])}"
     print(f"link {e['seq']}: {e['path']}{tail}{hint if r['flags'] else ''}")
     return 0
+
+
+def _seal_changed(args) -> int:
+    """Seal all changed notes. Return 3 while the owner has not answered, 1 if a note could not be sealed."""
+    sess = {}
+    r = quarantine.seal_changed(args.reason, actor=args.actor, root=args.root, ledger_path=args.ledger,
+                                confirm=_session_confirmer(sess, getattr(args, "project_key", None)))
+    if sess.get("used"):
+        session_ok.consume(quarantine.BATCH_NAME, sess["used"])
+    print(f"seal: {len(r['sealed'])} sealed, {len(r['waiting'])} waiting, {len(r['failed'])} failed")
+    for rel, reason in sorted(r["failed"].items()):
+        print(f"  failed: {rel}: {reason}")
+    for rel in r["skipped"]:
+        print(f"  not a note, not sealed: {rel} (render the index, or seal the file by name)")
+    for rel, flags in sorted(r["waiting"].items()):
+        print(f"  waiting: {rel}: {', '.join(flags)}")
+    if r["waiting"]:
+        print(f"Show the owner this list. One reply covers all of it: {_reply_hint(sess, quarantine.BATCH_NAME)}; "
+              "after the reply, repeat the command (approval applies to these texts. An edit of any of them "
+              "requires a new request)")
+        return 3
+    return 1 if r["failed"] else 0
 
 
 def cmd_revert(args) -> int:
@@ -1124,6 +1152,8 @@ def _set_project(args, root, ledger_path, key=None):
 
 def _project_record(args):
     if args.cmd == "seal":
+        if args.path is None:
+            return None
         path = Path(args.path)
         if path.parent == Path(".") and path.suffix == "":
             path = path.with_suffix(".md")
@@ -1190,7 +1220,7 @@ def _project_command(args) -> int:
 
     if record is not None and not (root / record).resolve().is_relative_to(root):
         raise SettingsError(f"Path outside the memory root: {record}")
-    if args.cmd == "seal":
+    if args.cmd == "seal" and record is not None:
         args.path = str(record if (root / record).exists() else
                         quarantine.note_path(root / record.parent, record.stem))
     _set_project(args, root, projects.ledger_of(root), projects.key_of(root))
@@ -1503,7 +1533,9 @@ def build_parser() -> argparse.ArgumentParser:
         pr.set_defaults(func=cmd_probe)
     s = sub.add_parser("seal", parents=[common],
                        help="scan and link an edit. Blocking flags require owner approval.")
-    s.add_argument("path", help="note file, relative to the memory folder")
+    s.add_argument("path", nargs="?", help="note file, relative to the memory folder")
+    s.add_argument("--changed", action="store_true",
+                   help="seal every changed note. One owner reply covers all notes with blocking flags")
     s.add_argument("--reason", required=True, help="why the note changed. Goes to the ledger")
     s.add_argument("--actor", default="claude", help="who acts, as the ledger records it (default: %(default)s)")
     s.set_defaults(func=cmd_seal)

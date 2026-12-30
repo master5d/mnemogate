@@ -661,6 +661,22 @@ def _corrected(name: str, path: Path, held: str, edited: bytes) -> tuple:
     return _pp.render(text, pp), reasons
 
 
+def _missing_target(root: Path, target: str) -> str:
+    """Say why `target` cannot be replaced, and name the file if its header carries that name."""
+    if target.startswith("MEMORY"):
+        return f"supersedes names {target}, but that is an index, not a note"
+    if note_path(root, target).is_file():
+        return ""
+    try:
+        named = sorted(p.stem for p, _ in _index._record_fields(root)
+                       if _field(p.read_text(encoding="utf-8-sig", errors="replace"), "name") == target)
+    except Exception:       # The file name is only a hint. A broken header of another note must not hide the refusal.
+        named = []
+    hint = (f" Use the file name: supersedes: {named[0]}" if len(named) == 1
+            else " Write the file name of an admitted note without .md, or remove supersedes")
+    return f"supersedes names {target}, but there is no such note.{hint}"
+
+
 def admit(name: str, root=None, ledger_path=None, witness="", owner_word: bool = False,
           confirm=None, authority: str = "", auto: bool = False, edited: bytes | None = None) -> dict:
     """Admit a note from quarantine.
@@ -693,6 +709,11 @@ def admit(name: str, root=None, ledger_path=None, witness="", owner_word: bool =
         # Only the owner can replace an admitted note. Validate the untrusted target name so it
         # cannot refer to a file outside the memory root.
         return {"admitted": False, "reason": "Invalid supersedes", "index_line": ""}
+    if pp.supersedes:
+        # Otherwise the owner approves a replacement and the old note silently stays in force.
+        missing = _missing_target(root, pp.supersedes)
+        if missing:
+            return {"admitted": False, "reason": missing, "index_line": ""}
     ok, reason = _admissible(pp, owner_word=False if auto else owner_word, path=dest, text=text)
     if not ok:
         return {"admitted": False, "reason": reason, "index_line": ""}
@@ -805,10 +826,6 @@ def admit(name: str, root=None, ledger_path=None, witness="", owner_word: bool =
     before[dest] = None
     try:
         _write(dest, _pp.preserve_format(body, original.decode("utf-8")))
-        if template is not None:
-            inserted = bool(_index.write_all(root, template, ledger_path, reason=f"Admit {name}: render index"))
-        else:
-            inserted = _insert_index_line(root, _record_type(text), line, ledger_path, index_name=index_name)
         if old is not None and old.exists():
             old_format = old.read_bytes().decode("utf-8")
             otext = io.StringIO(old_format, newline=None).read()
@@ -819,9 +836,17 @@ def admit(name: str, root=None, ledger_path=None, witness="", owner_word: bool =
             except ValueError:
                 # Tabs can prevent updating the old passport. Still record the replacement.
                 obody = otext
+            else:
+                if template is not None:
+                    obody = _index.archive_replaced(root, obody, template)
             _write(old, _pp.preserve_format(obody.rstrip("\n") + f"\n\nReplaced by [[{name}]].\n", old_format))
             _ledger.seal(old.name, "update", f"Replaced by note {name}", names.NAME,
                          root=root, ledger_path=ledger_path, extra=extra)
+        # Render after the old note has its archive place, so one pass moves both lines.
+        if template is not None:
+            inserted = bool(_index.write_all(root, template, ledger_path, reason=f"Admit {name}: render index"))
+        else:
+            inserted = _insert_index_line(root, _record_type(text), line, ledger_path, index_name=index_name)
         correction = ("" if edited is None else "; corrected text approved by the owner, held text sha256="
                       + hashlib.sha256(original).hexdigest())
         _ledger.seal(dest.name, "admit", f"Admitted: origin={pp.origin}; witness={pp.witness}{correction}", names.NAME,
@@ -1254,6 +1279,66 @@ def seal_edit(path, reason: str, actor: str = "claude", root=None, ledger_path=N
     if held is not None:
         os.remove(held)
     out["sealed"] = True
+    return out
+
+
+BATCH_NAME = "edited-notes"
+
+
+def seal_changed(reason: str, actor: str = "claude", root=None, ledger_path=None, confirm=None) -> dict:
+    """Seal every note that differs from its last link, with one approval for all blocking flags.
+
+    Notes without blocking flags get their links at once. The owner is asked once about the rest, and the
+    request is bound to the list of names and hashes: any later edit of one of them needs a new reply.
+    A note that cannot be sealed is reported and does not stop the others.
+    Only notes are sealed: the detectors skip index and other files, so those are listed in skipped.
+    Return sealed (results), waiting ({rel: blocking flags}), failed ({rel: reason}), skipped and confirmation.
+    """
+    root = _root(root)
+    out = {"sealed": [], "waiting": {}, "failed": {}, "skipped": [], "confirmation": None}
+    binds = {}
+
+    def attempt(rel, answer):
+        try:
+            result = seal_edit(rel, reason, actor, root=root, ledger_path=ledger_path, confirm=answer)
+        except Exception as exc:
+            out["failed"][rel] = f"{type(exc).__name__}: {exc}"
+            return
+        if result["sealed"]:
+            out["sealed"].append(result)
+        elif rel not in binds or out["confirmation"]:
+            out["failed"][rel] = result["reason"]
+
+    def collect(rel):
+        def ask(summary):
+            binds[rel] = summary["bind"]
+            out["waiting"][rel] = list(summary["flags"])
+            return {"ok": False}
+        return ask
+
+    def approved(rel, reply):
+        def answer(summary):
+            if summary["bind"] != binds[rel]:
+                return {"ok": False, "reason": "the note changed after the request"}
+            return reply
+        return answer
+
+    for rel in _ledger.verify(root, ledger_path)["changed"]:
+        if rel.lower().endswith(".md") and not Path(rel).name.startswith("MEMORY"):
+            attempt(rel, collect(rel))
+        else:
+            out["skipped"].append(rel)
+    if not binds or confirm is None:
+        return out
+    listed = "\n".join(f"{rel} {binds[rel]}" for rel in sorted(binds))
+    reply = confirm({"action": "seal", "name": BATCH_NAME,
+                     "flags": sorted({flag for flags in out["waiting"].values() for flag in flags}),
+                     "bind": hashlib.sha256(listed.encode("utf-8")).hexdigest(), "head": listed})
+    if not reply.get("ok"):
+        return out
+    out.update(confirmation=reply, waiting={})
+    for rel in sorted(binds):
+        attempt(rel, approved(rel, reply))
     return out
 
 

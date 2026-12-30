@@ -28,6 +28,7 @@ from . import paths as _paths
 INDEX_NAME = "MEMORY.md"
 INDEX_PREFIX = "MEMORY-"
 INTAKE_INDEX = "MEMORY-auto.md"
+ARCHIVE_INDEX = "topic:archive"   # MEMORY-archive.md: where a replaced note goes
 INDEX_MAX_UNITS = 25_000
 # Keep the template with its memory root so temporary roots stay independent.
 TEMPLATE_NAME = ".memory-index.json"
@@ -454,6 +455,19 @@ def place(root: Path, name: str, type_: str, template: dict | None, *, index_nam
     rows = collect(root).get(bucket, {}).get(section, [])
     pos = max((r[0] for r in rows), default=0) + 1
     return {"index": bucket, "section": section, "pos": str(pos), "label": name}
+
+
+def archive_replaced(root: Path, text: str, template: dict) -> str:
+    """Move a replaced note to the last section of the archive index.
+
+    A template without that index, or a note without a place, stays as it is.
+    """
+    spec = next((s for s in template["files"].values() if s.get("index") == ARCHIVE_INDEX and s["sections"]), None)
+    if spec is None or get_fields(text)["index"] in ("", ARCHIVE_INDEX):
+        return text
+    section = spec["sections"][-1]["title"]
+    pos = max((row[0] for row in collect(root).get(ARCHIVE_INDEX, {}).get(section, [])), default=0) + 1
+    return set_fields(text, {"index": ARCHIVE_INDEX, "section": section, "pos": str(pos)})
 
 
 def _auto_admitted(entries: list) -> set[str]:
