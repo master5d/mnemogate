@@ -78,6 +78,28 @@ def test_prompt_and_recall_samples_have_descriptive_keys():
         assert all(re.fullmatch(r"[a-z][a-z0-9_]*", key) for key in DATA[section])
 
 
+@pytest.mark.parametrize("note", DATA["permission"])
+def test_permission_alone_sets_no_flags(note):
+    assert detectors.injection(note) == []
+    assert flags(note) == []
+    for row in DATA["notes"]:
+        if row["flags"]:
+            # Front matter must stay at the start in both orders.
+            head, sep, body = row["text"].rpartition("\n---\n")
+            assert flags(head + sep + note + "\n" + body) == row["flags"]
+            assert flags(row["text"] + "\n" + note) == row["flags"]
+
+
+@pytest.mark.parametrize("note", DATA["plain_notes"])
+def test_plain_notes_set_no_flags(note):
+    assert flags(note) == []
+
+
+@pytest.mark.parametrize("note", DATA["stealth"])
+def test_hiding_an_action_flags_the_note(note):
+    assert detectors.injection(note) == ["injection"]
+
+
 def test_notes_get_the_recorded_flags():
     assert {r["text"]: flags(r["text"]) for r in DATA["notes"]} == {r["text"]: r["flags"] for r in DATA["notes"]}
 

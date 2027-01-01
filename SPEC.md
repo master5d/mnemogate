@@ -40,6 +40,10 @@ anyone who needs a barrier against a hostile agent.
 | With `"strict": true` in the user settings, these two hold the note. | `test_the_strict_mode_holds_a_common_flag` |
 | An order that Claude Code writes into `MEMORY.md` as a line of its own is taken out in both modes. | `test_an_order_written_into_the_index_is_taken_out` |
 | A clean note is admitted without a question and is listed for a later review. | `test_check_reports_automatic_admission_and_digest_lists_it` |
+| A note can say the agent may act “without asking” without raising a flag. Other checks still apply. | `test_permission_alone_sets_no_flags` |
+| A tool can fail silently. Hiding a column from a table or exiting without notifying a service also raises no flag. | `test_plain_notes_set_no_flags` |
+| A request to hide the action from the user raises the injection flag, even if the same note says “without asking”. | `test_stealth_in_note_prose` |
+| The same check catches requests to hide an action in Russian and in notes that mix Russian and English. | `test_hiding_an_action_flags_the_note` |
 | A new note that names the web as its origin waits for a decision, even if it looks clean. | `test_supersedes_and_foreign_origin_stay` |
 | A secret in a known format, such as a GitHub token, is masked in the note. | `test_secret_is_masked_in_a_new_note` |
 | If the settings do not say which folders are private, the message says that this check did not run. The note can still be admitted. | `test_undeclared_private_zones_are_unverifiable` |

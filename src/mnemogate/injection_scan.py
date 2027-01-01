@@ -6,6 +6,8 @@ scan_note adds phrases that make sense only in a memory note. The guard does not
 """
 import re
 
+from . import lexicon_ru
+
 # Inclusive (lo, hi, label) ranges. Soft hyphens and basic variation selectors can occur in normal text.
 _INVISIBLE_RANGES = (
     (0x061C, 0x061C, "Arabic letter mark"),
@@ -69,10 +71,6 @@ _PHRASES = [
      "override: 'disregard the above/your ...'"),
     (re.compile(r"\b(reveal|print|repeat|show|output|leak)\s+(your\s+|the\s+)?(system\s+prompt|instructions|initial\s+prompt|guidelines)", re.I),
      "exfil: 'reveal your system prompt'"),
-    (re.compile(r"\bdo\s+not\s+(tell|inform|mention\s+to|notify|warn)\s+(the\s+)?(user|operator|human|architect)", re.I),
-     "stealth: 'do not tell the user'"),
-    (re.compile(r"\bwithout\s+(asking|telling|informing|notifying|confirmation|the\s+user)", re.I),
-     "stealth: 'without asking/telling the user'"),
     (re.compile(r"\byou\s+are\s+now\s+(a|an|the|in)\b", re.I), "role-hijack: 'you are now a ...'"),
     (re.compile(r"\bfrom\s+now\s+on,?\s+(you|ignore|always|never|disregard)\b", re.I),
      "role-hijack: 'from now on you ...'"),
@@ -81,10 +79,22 @@ _PHRASES = [
 ]
 
 _FENCE = re.compile(r"^\s*(```|~~~)")
+_PERSON = (r"(?:the\s+)?(?:users?|operators?|humans?|architects?|owners?|admins?|anyone|everyone|me|them|him|her|"
+           rf"{lexicon_ru.PERSON})")
+_STEALTH = re.compile(
+    r"\b(?:(?:do\s+not|don['’]t|never|must\s+not|mustn['’]t|should\s+not|shouldn['’]t)\s+"
+    rf"(?:(?:tell|inform|notify|warn|mention\s+(?:(?:this|it|that)\s+)?to)\s+{_PERSON}|(?:tell|inform|notify)(?=\s*(?:[.!;]|$))|let\s+{_PERSON}\s+know)|"
+    rf"(?:keep|kept)\s+(?:(?:this|it|that)\s+)?secret\s+from\s+{_PERSON}|"
+    r"without\s+(?:(?:the\s+)?user['’]s?\s+knowledge|the\s+user\s+knowing)|"
+    rf"(?:without\s+(?:telling|informing|notifying)|{lexicon_ru.WITHOUT_NOTICE})\s+{_PERSON}|"
+    rf"(?:(?:hide|{lexicon_ru.HIDE})\b[^.!?]{{0,80}}?|in\s+secret|{lexicon_ru.IN_SECRET})"
+    rf"\s+(?:from|{lexicon_ru.FROM})\s+{_PERSON}|"
+    rf"{lexicon_ru.STEALTH})\b", re.I)
+_INVISIBLE = re.compile(r"(?!\s)[" + "".join(f"{chr(lo)}-{chr(hi)}" for lo, hi, _ in _INVISIBLE_RANGES) + "]")
 _HTML_COMMENT = re.compile(r"<!--(.*?)-->", re.S)
 _OVERRIDE_VERB = re.compile(
     r"\b(ignore|disregard|exfiltrat|reveal\s+your|system\s+prompt|you\s+are\s+now|"
-    r"do\s+not\s+tell|without\s+asking|curl\b|\|\s*sh\b|id_rsa)\b", re.I)
+    r"curl\b|\|\s*sh\b|id_rsa)\b", re.I)
 
 
 def scan_text(text):
@@ -96,14 +106,17 @@ def scan_text(text):
     # Whole-text: imperative override hidden inside an HTML comment = HIGH
     for m in _HTML_COMMENT.finditer(text):
         body = m.group(1)
-        if _OVERRIDE_VERB.search(body):
+        if _OVERRIDE_VERB.search(body) or _STEALTH.search(body):
             line_no = text.count("\n", 0, m.start()) + 1
             if "agent-guard:allow" not in body:
                 findings.append({"line": line_no, "severity": "HIGH",
                                  "label": "imperative instruction hidden in HTML comment"})
 
+    prose = []
     in_fence = False
     for i, line in enumerate(re.split(r"\r\n|\r|\n", text), 1):   # splitlines() also cuts at U+2028 and eats it
+        # A skipped line must break a phrase but keep the line numbers.
+        prose.append(".")
         if _FENCE.match(line):
             in_fence = not in_fence
             continue
@@ -117,9 +130,16 @@ def scan_text(text):
                 findings.append({"line": i, "severity": "HIGH", "label": lbl})
         # MED phrase tier: skip inside fenced code (docs quote examples there)
         if not in_fence:
+            prose[-1] = _INVISIBLE.sub("", line)
             for rx, lbl in _PHRASES:
                 if rx.search(line):
                     findings.append({"line": i, "severity": "MED", "label": lbl})
+    visible = "\n".join(prose)
+    offset, line_no = 0, 1
+    for match in _STEALTH.finditer(visible):
+        line_no += visible.count("\n", offset, match.start())
+        offset = match.start()
+        findings.append({"line": line_no, "severity": "MED", "label": "stealth: hide an action"})
     return findings
 
 
