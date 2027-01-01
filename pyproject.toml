@@ -4,7 +4,7 @@ build-backend = "flit_core.buildapi"
 
 [project]
 name = "mnemogate"
-version = "0.4.0"
+version = "0.5.0"
 description = "Screen memory notes before admission and keep a hash-chained record of decisions."
 readme = "README.md"
 requires-python = ">=3.12"

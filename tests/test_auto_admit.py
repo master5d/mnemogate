@@ -1,13 +1,103 @@
+import argparse
+import contextlib
 from datetime import date
+import io
 import os
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
-from mnemogate import detectors, index, ledger, quarantine
+from mnemogate import cli, detectors, index, ledger, quarantine, session_ok
 
 from .helpers import MemoryCase, approved, record
+
+
+class AutoDecision(MemoryCase):
+    def snapshot(self):
+        return {p: p.read_bytes() for p in Path(self.tmp).rglob("*") if p.is_file()}
+
+    def check(self, name, expected):
+        before = self.snapshot()
+        reason = quarantine.auto_admit_reason(name, self.root, self.led)
+        self.assertEqual(self.snapshot(), before)
+        if expected is None:
+            self.assertIsNone(reason)
+        else:
+            self.assertIn(expected, reason)
+            result = quarantine.auto_admit(name, self.root, self.led)
+            self.assertFalse(result["admitted"])
+            self.assertEqual(result["reason"], reason)
+            self.assertEqual(self.snapshot(), before)
+
+    def test_admit_explains_auto_admission_while_waiting(self):
+        self.w("_pending/card.md", record("card", origin="agent:writer"))
+        args = argparse.Namespace(name="card", batch=False, all_owner=False, witness="",
+                                  root=self.root, ledger=self.led)
+        before = self.snapshot()
+        for switch, expected in [("1", "passes auto-admission"), ("0", quarantine.AUTO_ENV)]:
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, {quarantine.AUTO_ENV: switch}), \
+                    mock.patch.object(session_ok, "check", return_value={"ok": None}), \
+                    mock.patch.object(session_ok, "open_request", return_value={"code": "card1"}), \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(cli.cmd_admit(args), 3)
+            self.assertIn("Awaiting owner approval", out.getvalue())
+            lines = [line for line in out.getvalue().splitlines() if "auto-admission" in line.lower()]
+            self.assertEqual(len(lines), 1)
+            self.assertIn(expected, lines[0])
+            self.assertEqual("mnemogate check" in lines[0], switch == "1")
+            self.assertEqual(self.snapshot(), before)
+
+    def test_check_and_write_agree(self):
+        text = record("card", origin="agent:writer")
+        self.w("old.md", record("old"))
+        self.check("bad name", "Latin letters")
+        self.check("missing", "not found")
+        self.w("_pending/old.md", text)
+        self.check("old", "already admitted")
+        self.w("_pending/card__2.md", text)
+        self.check("card__2", "collision")
+        for old, new, reason in [
+            ("agent:writer", "web", "origin web"),
+            ("agent:writer", "agent:unknown", "origin agent:unknown"),
+            ("permanent", "session", "lifetime"),
+            ("flags: []", "flags: [injection]", "blocking flags: injection"),
+            ("flags: []", "flags: [owner-claim-unmarked]", "Owner claim"),
+            ("flags: []", "supersedes: old", "supersedes requires"),
+            ("flags: []", "supersedes: missing", "no such note"),
+            ("flags: []", "supersedes: ../old", "Invalid supersedes"),
+            ("  type:", "\ttype:", "Tabs"),
+        ]:
+            with self.subTest(new=new):
+                self.w("_pending/card.md", text.replace(old, new))
+                self.check("card", reason)
+        self.w("_pending/card.md", text)
+        with mock.patch.dict(os.environ, {quarantine.AUTO_ENV: "0"}):
+            self.check("card", quarantine.AUTO_ENV)
+        with mock.patch.object(ledger, "_read", side_effect=OSError):
+            self.check("card", "OSError")
+        self.check("card", None)
+        self.assertTrue(quarantine.auto_admit("card", self.root, self.led)["admitted"])
+        quarantine.retire("card", "Outdated", self.root, self.led)
+        self.w("_pending/card.md", text)
+        self.check("card", "retired")
+
+    def test_marks_and_placement(self):
+        text = record("card", origin="agent:writer")
+        self.w("_pending/card.md", text.replace("flags: []", "flags: [identifier]"))
+        with mock.patch.object(quarantine, "strict_mode", return_value=True):
+            self.check("card", "blocking flags: identifier")
+        with mock.patch.object(quarantine, "strict_mode", return_value=False):
+            self.check("card", None)
+        index.migrate(root=self.root, ledger_path=self.led)
+        self.w("_pending/card.md", index.set_fields(text, {"index": "hot"}))
+        self.check("card", "index/section: Missing section")
+        section = index.DEFAULT_SECTION["feedback"]
+        self.w("_pending/card.md", index.set_fields(text, {"index": "hot", "section": section}))
+        self.check("card", "Hot placement")
+        self.w("_pending/card.md", index.set_fields(text, {"index": "missing", "section": section}))
+        self.check("card", "index/section")
 
 
 class AutoAdmit(MemoryCase):
@@ -301,6 +391,7 @@ class LostTemplate(MemoryCase):
             r = quarantine.intake(self.w(f"{name}.md", text), root=self.root, ledger_path=self.led)
             self.assertFalse(r["auto"]["admitted"], r)
             self.assertIn(index.TEMPLATE_NAME, r["auto"]["reason"])
+            self.assertEqual(quarantine.auto_admit_reason(name, self.root, self.led), r["auto"]["reason"])
             r = quarantine.admit(name, root=self.root, ledger_path=self.led,
                                  confirm=lambda summary: asked.append(summary) or approved(summary))
             self.assertFalse(r["admitted"], r)

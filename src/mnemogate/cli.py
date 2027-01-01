@@ -531,6 +531,12 @@ def cmd_admit(args) -> int:
               + (f" --edit {_shell_path(args.edit)}" if edited is not None else ""))
         if r.get("reasons"):
             print(f"The reply allows: {'; '.join(r['reasons'])}")
+        reason = ("Corrected text requires owner approval" if edited is not None else
+                  quarantine.auto_admit_reason(args.name, args.root, args.ledger))
+        if reason is None:
+            print("This note passes auto-admission. Run mnemogate check with the write event for this pending note on standard input.")
+        else:
+            print("Auto-admission: " + " ".join(reason.splitlines()))
         if edited is not None:
             print(f"Show the owner the corrected text first. Its flags: {', '.join(r.get('flags', [])) or 'none'}")
             if quarantine.optional_installed("dupes"):

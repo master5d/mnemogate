@@ -500,10 +500,6 @@ def _auto_origin_ok(pp) -> bool:
 
 def auto_admit(name: str, root=None, ledger_path=None) -> dict:
     """Admit eligible local notes at level A after detector checks, without owner approval."""
-    if not auto_enabled():
-        return {"admitted": False, "reason": f"Auto-admission disabled by {AUTO_ENV}", "authority": ""}
-    if _SUFFIX_RE.match(name):
-        return {"admitted": False, "reason": "Name collision. Use the second-case path", "authority": ""}
     try:
         r = admit(name, root=root, ledger_path=ledger_path, auto=True)
     except Exception as exc:  # noqa: BLE001 — keep a hook failure from ending the session
@@ -677,14 +673,27 @@ def _missing_target(root: Path, target: str) -> str:
     return f"supersedes names {target}, but there is no such note.{hint}"
 
 
-def admit(name: str, root=None, ledger_path=None, witness="", owner_word: bool = False,
-          confirm=None, authority: str = "", auto: bool = False, edited: bytes | None = None) -> dict:
-    """Admit a note from quarantine.
-    With `edited`, admit this corrected text instead. The detectors read it and the owner always has to approve it.
-    `confirm(summary) -> {"ok", "reason", "confirm_msg", "confirm_req"}` supplies level B approval.
-    If no channel is available, deny level B admission. The caller can pass an authority such as second-case.
-    """
-    root = _root(root)
+@dataclasses.dataclass
+class _Admission:
+    src: Path
+    original: bytes
+    text: str
+    pp: _pp.Passport
+    corrected: list
+    prior_links: list
+    retired: bool
+    template: dict | None
+    fields: dict
+    wants_hot: bool
+
+
+def _prepare_admission(name, root, ledger_path, *, auto, witness="", owner_word=False,
+                       edited=None) -> _Admission | dict:
+    """Read and check the note. Return its checked contents or a refusal."""
+    if auto and not auto_enabled():
+        return {"admitted": False, "reason": f"Auto-admission disabled by {AUTO_ENV}", "index_line": ""}
+    if auto and _SUFFIX_RE.match(name):
+        return {"admitted": False, "reason": "Name collision. Use the second-case path", "index_line": ""}
     if not _valid_name(name):
         return {"admitted": False, "reason": INVALID_NAME, "index_line": ""}
     src = note_path(root / "_pending", name)
@@ -704,7 +713,11 @@ def admit(name: str, root=None, ledger_path=None, witness="", owner_word: bool =
         except ValueError as exc:
             reason = "The corrected text is not UTF-8" if isinstance(exc, UnicodeDecodeError) else str(exc)
             return {"admitted": False, "reason": reason, "index_line": ""}
-    pp, rest = _pp.parse(text)
+    pp, _ = _pp.parse(text)
+    try:
+        _pp.render(text, pp)  # Tab indentation can hide the origin from the parser.
+    except ValueError:
+        return {"admitted": False, "reason": "Tabs in frontmatter", "index_line": ""}
     if pp.supersedes and not _valid_name(pp.supersedes):
         # Only the owner can replace an admitted note. Validate the untrusted target name so it
         # cannot refer to a file outside the memory root.
@@ -735,13 +748,9 @@ def admit(name: str, root=None, ledger_path=None, witness="", owner_word: bool =
     if not auto and not witness and not owner_word and not _pp.is_owner(pp):
         return {"admitted": False, "reason": f"origin {pp.origin}: a second case or owner approval is required",
                 "index_line": ""}
-    try:
-        _pp.render(text, pp)  # Reject tabs in frontmatter before asking the owner.
-    except ValueError:
-        return {"admitted": False, "reason": "Tabs in frontmatter", "index_line": ""}
     template = _index.load_template(root=root)
     fields = _index.get_fields(text)
-    if template is None and _index.template_lost(root, _ledger._read(ledger_path)):
+    if template is None and _index.template_lost(root, prior_links):
         return {"admitted": False, "reason": f"The index template {_index.TEMPLATE_NAME} is missing, but this memory has "
                 "topic indexes. Restore the file, or run `index migrate`.", "index_line": ""}
     # Without a template MEMORY.md is the only index: it has no hot tier to protect.
@@ -755,11 +764,38 @@ def admit(name: str, root=None, ledger_path=None, witness="", owner_word: bool =
     if auto and (wants_hot or template is not None and os.path.normcase(dest.name) in _index._listed_hot(root)):
         return {"admitted": False, "reason": "Hot placement requires owner approval. Use manual admit.",
                 "index_line": ""}
+    return _Admission(src, original, text, pp, corrected, prior_links, retired, template, fields, wants_hot)
+
+
+def auto_admit_reason(name: str, root=None, ledger_path=None) -> str | None:
+    """Return None if the pending note passes automatic admission, otherwise the reason."""
+    try:
+        result = _prepare_admission(name, _root(root), ledger_path, auto=True)
+        return None if isinstance(result, _Admission) else result["reason"]
+    except Exception as exc:
+        return f"Auto-admission failed: {type(exc).__name__}"
+
+
+def admit(name: str, root=None, ledger_path=None, witness="", owner_word: bool = False,
+          confirm=None, authority: str = "", auto: bool = False, edited: bytes | None = None) -> dict:
+    """Admit a note from quarantine.
+    With `edited`, admit this corrected text instead. The detectors read it and the owner always has to approve it.
+    `confirm(summary) -> {"ok", "reason", "confirm_msg", "confirm_req"}` supplies level B approval.
+    If no channel is available, deny level B admission. The caller can pass an authority such as second-case.
+    """
+    root = _root(root)
+    checked = _prepare_admission(name, root, ledger_path, auto=auto, witness=witness,
+                                 owner_word=owner_word, edited=edited)
+    if not isinstance(checked, _Admission):
+        return checked
+    src, original, text, pp = checked.src, checked.original, checked.text, checked.pp
+    dest = root / src.name
+    template, fields, wants_hot = checked.template, checked.fields, checked.wants_hot
     reasons = [] if auto else needs_owner(pp, witness=witness, owner_word=owner_word, authority=authority)
     if wants_hot:
         reasons.append("Place note in the hot index")
-    reasons += corrected
-    if retired and not auto:
+    reasons += checked.corrected
+    if checked.retired and not auto:
         # Restoring a retired note always requires owner approval.
         reasons.append(f"Restore retired note {name} (retire)")
     extra = {"authority": "auto" if auto else (authority or "agent-asserted")}
@@ -853,7 +889,7 @@ def admit(name: str, root=None, ledger_path=None, witness="", owner_word: bool =
                      root=root, ledger_path=ledger_path, extra=extra)
         os.remove(src)
     except Exception as exc:
-        errors = _rollback_admission(root, src, original, dest, before, ledger_path, len(prior_links))
+        errors = _rollback_admission(root, src, original, dest, before, ledger_path, len(checked.prior_links))
         return _admission_failure(exc, errors)
     return {"admitted": True, "flags": list(pp.flags),
             "reason": "" if inserted else "A pointer already exists in MEMORY.md. Skipped duplicate",

@@ -48,6 +48,7 @@ anyone who needs a barrier against a hostile agent.
 
 | Promise | Test |
 | --- | --- |
+| While waiting for your reply, `admit` says whether the note passes auto-admission. It tells you how to run `mnemogate check` or explains what blocks the note. The explanation leaves the note, index and ledger unchanged. | `test_admit_explains_auto_admission_while_waiting` |
 | Without a reply, a held note with a blocking flag is not admitted, and the ledger does not change. | `test_without_channel_every_bypass_is_refused_and_nothing_written` |
 | A held edit is used only after your reply, and only the text that was asked about. | `test_the_owner_approves_a_held_edit_with_seal` |
 | A reply in the chat approves the request that it names. | `test_owner_can_approve_one_request` |

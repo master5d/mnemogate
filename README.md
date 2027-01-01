@@ -29,6 +29,7 @@ Awaiting owner approval in session: «approve feedback_build_logs» (or code K7Q
 after the reply, run admit feedback_build_logs --session --project shop
 The reply allows: Override flags: outbound-instruction; Accept a note from
 agent:claude-code
+Auto-admission: blocking flags: outbound-instruction
 (exit code 3)
 ```
 
