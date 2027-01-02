@@ -461,6 +461,25 @@ def test_owner_can_approve_one_request(owner_session):
     assert (package.root / pending.name).is_file() and not pending.exists()
 
 
+@pytest.mark.parametrize("client, counts", [
+    ({"CLAUDE_CODE_ENTRYPOINT": "sdk-cli", "CLAUDE_CODE_SESSION_ATTENDED": "0"}, False),
+    ({"CLAUDE_CODE_ENTRYPOINT": "sdk-py"}, False),
+    ({"CLAUDE_CODE_SESSION_ATTENDED": "0"}, False),
+    ({"CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_SESSION_ATTENDED": "1"}, True),
+    ({"CLAUDE_CODE_ENTRYPOINT": "another-client"}, True),
+])
+def test_a_reply_without_a_person_does_not_count(owner_session, client, counts):
+    package = owner_session
+    open_request(package, "feedback_card_tray")
+    package.env.update(client)
+    context = owner_reply(package, "approve feedback_card_tray")
+    assert ("feedback_card_tray — approved" in context) is counts
+    assert ("Nothing was recorded" in context) is not counts
+    assert bool(stored_replies(package)) is counts
+    if not counts:
+        assert owner_reply(package, "next card") == ""
+
+
 @pytest.mark.integration
 def test_an_approval_covers_only_the_text_of_the_request(owner_session):
     package = owner_session

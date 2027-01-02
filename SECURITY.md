@@ -39,7 +39,7 @@ with `pytest -m "" tests/test_known_limits.py`.
 | A note that a shell command, an MCP tool or another program writes or changes is not judged. It stays active. The hook judges notes after `Write` and `Edit` only. | After the next `Bash` or `PowerShell` command the hook names the note, once in each session. `verify` lists a new note as unsealed and an admitted one as changed. The session start counts both. | `test_other_tools_write_notes_unchecked` |
 | The store guard sees a command that names the approval store. `cd`, a variable or a script gets past it. | Nothing. | `test_indirect_paths_pass_the_store_guard` |
 | An edit is held only if it adds a kind of blocking flag that the recorded text does not have. If you once accepted an order to send data out, a second one in the same note stays active. | The hook names the flags of the whole note. `verify` lists the note as changed, and `seal` asks you. | `test_a_second_danger_of_a_known_kind_stays_active` |
-| A shell command can send the reply hook a forged owner reply. The gate then records an approval that you never gave. | `digest` does not list it. The ledger shows `owner-session` for a note that you do not remember. | `test_a_shell_command_can_forge_the_owner_reply` |
+| A shell command can send the reply hook a forged owner reply. The gate then records an approval that you never gave. The prompt of `claude -p` does not count, but a command can start the hook itself, or type into a terminal. | `digest` does not list it. The ledger shows `owner-session` for a note that you do not remember. | `test_a_shell_command_can_forge_the_owner_reply` |
 | The settings of mnemogate and of Claude Code are not guarded. An agent can move the approval store, turn off the strict mode or remove the hooks. | `doctor` names hooks that are missing. It names the mode that is on. It does not name a store that moved. | `test_settings_files_are_not_guarded` |
 | The request shows the name of a note and a code, not the text. The gate cannot tell whether the agent showed you another text before the first request. | If the text changed after the first request, the name does not approve and the agent has to ask you for a code. That is your sign to read the note: the code approves a text that you may not have seen. | `test_the_request_does_not_show_the_text` |
 | `origin: owner` in a held note is a claim. `admit --all-owner` accepts it without a reply. | `digest` lists the note for review. | `test_the_owner_origin_is_only_a_claim` |
@@ -60,6 +60,9 @@ with `pytest -m "" tests/test_known_limits.py`.
 
 ### Limits without a test
 
+- The gate knows a run without a person by two variables that Claude Code sets for its hooks:
+  `CLAUDE_CODE_ENTRYPOINT` and `CLAUDE_CODE_SESSION_ATTENDED`. Measured with Claude Code 2.1 on
+  Windows. They are not documented. If a later version drops them, such a prompt counts again.
 - In `MEMORY.md` the gate reads the text of a link for orders only if the link leads to a note
   that was admitted without you and has not changed since. An order in the text of any other link
   stays.

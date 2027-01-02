@@ -318,9 +318,24 @@ def _say_prompt(text):
                                             "additionalContext": f"{names.NAME}: {text}"}}, ensure_ascii=False))
 
 
+def _without_a_person():
+    """Tell whether Claude Code says that nobody types in this session.
+
+    The client sets both variables for its hooks and overwrites inherited values. They are not documented, so a
+    missing or unknown value counts as a person. A wrong guess must not lock the owner out.
+    """
+    return (os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk")
+            or os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "0")
+
+
 def _user_prompt_submit(payload):
     prompt = payload.get("prompt") if isinstance(payload, dict) else None
     if not isinstance(prompt, str) or not prompt.strip():
+        return
+    if _without_a_person():
+        if session_ok.mentions_answer(prompt):
+            _say_prompt("Claude Code runs here without a person (`claude -p`, an SDK or a background session). "
+                        "Nothing was recorded. The owner replies in a session that they opened and type in.")
         return
     session = payload.get("session_id") or ""
     try:

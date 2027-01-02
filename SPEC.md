@@ -61,6 +61,7 @@ anyone who needs a barrier against a hostile agent.
 | If the text changed between two requests, only the code of the new request approves it. | `test_a_changed_note_is_approved_by_its_code` |
 | An approval works once. | `test_approval_is_single_use` |
 | A reply in another session does not count. | `test_approval_from_another_session_leaves_the_request_open` |
+| The prompt of `claude -p`, of an SDK or of an unattended session does not count as your reply. | `test_a_reply_without_a_person_does_not_count` |
 
 ### Keeping the record
 
